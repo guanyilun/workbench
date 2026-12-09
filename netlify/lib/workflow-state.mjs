@@ -102,40 +102,43 @@ function normalizeBlueprint(manifest, commit) {
   return { commit, description: typeof manifest.description === "string" ? manifest.description : "", tasks };
 }
 
+function applyBlueprint(state, project, initial, proposed, baseCommit, actor) {
+  const commit = proposed.commit;
+  const active = currentBlueprint(state);
+  if (active?.commit === commit) return active;
+  if ((active?.commit ?? project.commit) !== baseCommit) {
+    throw new WorkflowError("The published blueprint changed. Reload before publishing.");
+  }
+  if (state.blueprints.some(item => item.commit === commit) || (active && commit === project.commit)) {
+    throw new WorkflowError("Publish changes at a new commit.");
+  }
+
+  const before = blueprintView(state)?.tasks ?? [];
+  const history = state.blueprints.length ? state.blueprints : [initial];
+  const blueprint = {
+    ...proposed,
+    version: (active?.version ?? 0) + 1,
+    tasks: proposed.tasks.map(task => {
+      const latest = history.flatMap(item => item.tasks).filter(item => item.id === task.id)
+        .reduce((highest, item) => !highest || item.revision > highest.revision ? item : highest, null);
+      if (!latest || task.revision > latest.revision) return task;
+      if (task.revision === latest.revision && task.specDigest === latest.specDigest) return latest;
+      throw new WorkflowError(`Increase the revision of changed task ${task.id}.`);
+    }),
+  };
+  if (state.blueprints.length === 0 && initial.commit !== commit) {
+    state.blueprints.push({ ...initial, version: 0 });
+  }
+  state.blueprints.push(blueprint);
+  event(state, "blueprint_published", { version: blueprint.version, sourceCommit: commit, actor });
+  recordReady(state, before);
+  return blueprint;
+}
+
 export function publishBlueprint(store, project, baseline, manifest, commit, baseCommit, actor) {
   const initial = normalizeBlueprint(baseline, project.commit);
   const proposed = normalizeBlueprint(manifest, commit);
-  return update(store, project.id, state => {
-    const active = currentBlueprint(state);
-    if (active?.commit === commit) return active;
-    if ((active?.commit ?? project.commit) !== baseCommit) {
-      throw new WorkflowError("The published blueprint changed. Reload before publishing.");
-    }
-    if (state.blueprints.some(item => item.commit === commit) || (active && commit === project.commit)) {
-      throw new WorkflowError("Publish changes at a new commit.");
-    }
-
-    const before = blueprintView(state)?.tasks ?? [];
-    const history = state.blueprints.length ? state.blueprints : [initial];
-    const blueprint = {
-      ...proposed,
-      version: (active?.version ?? 0) + 1,
-      tasks: proposed.tasks.map(task => {
-        const latest = history.flatMap(item => item.tasks).filter(item => item.id === task.id)
-          .reduce((highest, item) => !highest || item.revision > highest.revision ? item : highest, null);
-        if (!latest || task.revision > latest.revision) return task;
-        if (task.revision === latest.revision && task.specDigest === latest.specDigest) return latest;
-        throw new WorkflowError(`Increase the revision of changed task ${task.id}.`);
-      }),
-    };
-    if (state.blueprints.length === 0 && initial.commit !== commit) {
-      state.blueprints.push({ ...initial, version: 0 });
-    }
-    state.blueprints.push(blueprint);
-    event(state, "blueprint_published", { version: blueprint.version, sourceCommit: commit, actor });
-    recordReady(state, before);
-    return blueprint;
-  });
+  return update(store, project.id, state => applyBlueprint(state, project, initial, proposed, baseCommit, actor));
 }
 
 export function blueprintView(state) {
@@ -165,34 +168,63 @@ function recordReady(state, before) {
   }
 }
 
-export function acceptSubmission(store, record, artifact, conclusion, actor) {
+function applyAcceptance(state, record, artifact, conclusion, actor) {
   const receipt = record.receipt;
   const file = record.files.find(item => item.name === artifact);
   if (!file) throw new WorkflowError("The submission does not contain that artifact", 400);
   const artifactDigest = sha256(file.content);
-  return update(store, receipt.project, state => {
-    const before = blueprintView(state)?.tasks;
-    const task = before?.find(item => item.id === receipt.task && item.revision === receipt.revision &&
-      item.sourceCommit === receipt.sourceCommit);
-    if (!task) throw new WorkflowError("Publish a blueprint containing this task revision before accepting.");
-    if (task.accepted?.submission === receipt.id && task.accepted.artifact === artifact &&
-        task.accepted.conclusion === conclusion) return task.accepted;
-    if (task.status !== "Ready") throw new WorkflowError("This task revision is blocked or already accepted.");
-    const inputs = task.inputs.map(item => item.id);
-    if (JSON.stringify(receipt.inputs ?? []) !== JSON.stringify(inputs)) {
-      throw new WorkflowError("This submission used different prerequisite results.");
-    }
+  const before = blueprintView(state)?.tasks;
+  const task = before?.find(item => item.id === receipt.task && item.revision === receipt.revision &&
+    item.sourceCommit === receipt.sourceCommit);
+  if (!task) throw new WorkflowError("Publish a blueprint containing this task revision before accepting.");
+  if (task.accepted?.submission === receipt.id && task.accepted.artifact === artifact &&
+      task.accepted.conclusion === conclusion) return task.accepted;
+  if (task.status !== "Ready") throw new WorkflowError("This task revision is blocked or already accepted.");
+  const inputs = task.inputs.map(item => item.id);
+  if (JSON.stringify(receipt.inputs ?? []) !== JSON.stringify(inputs)) {
+    throw new WorkflowError("This submission used different prerequisite results.");
+  }
 
-    const decision = {
-      id: sha256(JSON.stringify([receipt.project, receipt.id, artifact, artifactDigest])),
-      submission: receipt.id, task: receipt.task, revision: receipt.revision,
-      sourceCommit: receipt.sourceCommit, artifact, sha256: artifactDigest, conclusion, actor,
-      acceptedAt: new Date().toISOString(),
-      inputs,
+  const decision = {
+    id: sha256(JSON.stringify([receipt.project, receipt.id, artifact, artifactDigest])),
+    submission: receipt.id, task: receipt.task, revision: receipt.revision,
+    sourceCommit: receipt.sourceCommit, artifact, sha256: artifactDigest, conclusion, actor,
+    acceptedAt: new Date().toISOString(),
+    inputs,
+  };
+  state.decisions.push(decision);
+  event(state, "submission_accepted", { decision: decision.id, task: task.id, revision: task.revision });
+  recordReady(state, before);
+  return decision;
+}
+
+export function acceptSubmission(store, record, artifact, conclusion, actor) {
+  return update(store, record.receipt.project, state => applyAcceptance(state, record, artifact, conclusion, actor));
+}
+
+export function importGitRelease(store, project, baseline, manifest, commit, release, records) {
+  const digest = sha256(JSON.stringify(release));
+  const initial = manifest && normalizeBlueprint(baseline, project.commit);
+  const proposed = manifest && normalizeBlueprint(manifest, commit);
+  return update(store, project.id, state => {
+    if (state.gitRelease?.digest === digest) return { ...state.gitRelease, changed: false };
+    if ((state.gitRelease?.commit ?? null) !== release.previousRelease) {
+      throw new WorkflowError("The release does not follow the last imported Git release.");
+    }
+    const actor = "git:" + commit;
+    if (proposed) applyBlueprint(state, project, initial, proposed, release.publish.baseCommit, actor);
+    for (const [index, decision] of release.accept.entries()) {
+      const record = records[index];
+      const file = record?.files.find(item => item.name === decision.artifact);
+      if (!file || sha256(file.content) !== decision.sha256) {
+        throw new WorkflowError("A release artifact is missing or differs from its approved digest.");
+      }
+      applyAcceptance(state, record, decision.artifact, decision.conclusion, actor);
+    }
+    state.gitRelease = {
+      commit, digest, blueprint: currentBlueprint(state)?.commit ?? null,
     };
-    state.decisions.push(decision);
-    event(state, "submission_accepted", { decision: decision.id, task: task.id, revision: task.revision });
-    recordReady(state, before);
-    return decision;
+    event(state, "git_release_imported", { sourceCommit: commit });
+    return { ...state.gitRelease, changed: true };
   });
 }

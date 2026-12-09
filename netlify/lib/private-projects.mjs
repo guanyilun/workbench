@@ -63,21 +63,35 @@ export function configuredProjects(value, anonymousProjects = "") {
   }));
 }
 
-export async function githubFile(project, file, token, requestFile = fetch) {
+async function githubRequest(project, path, token, requestFile, accept) {
   if (!token) throw new Error("Missing repository credential");
   const repository = project.repository.split("/").map(encodeURIComponent).join("/");
-  const url = new URL(`https://api.github.com/repos/${repository}/contents/${encodeURIComponent(file)}`);
-  url.searchParams.set("ref", project.commit);
+  const url = new URL(`https://api.github.com/repos/${repository}/${path}`);
   const result = await requestFile(url, {
     headers: {
-      Accept: "application/vnd.github.raw+json",
+      Accept: accept,
       Authorization: `Bearer ${token}`,
     },
     redirect: "error",
     signal: AbortSignal.timeout(8000),
   });
-  if (!result.ok) throw new Error("Could not read repository file");
+  if (!result.ok) throw Object.assign(new Error("Could not read the project repository"), { status: result.status });
   return result;
+}
+
+export function githubFile(project, file, token, requestFile = fetch) {
+  return githubRequest(project, `contents/${encodeURIComponent(file)}?ref=${encodeURIComponent(project.commit)}`,
+    token, requestFile, "application/vnd.github.raw+json");
+}
+
+export async function githubMainCommit(project, token, requestFile = fetch) {
+  const info = await (await githubRequest(project, "git/ref/heads/main", token,
+    requestFile, "application/vnd.github+json")).json();
+  if (info.ref !== "refs/heads/main" || info.object?.type !== "commit" ||
+      !/^[a-f0-9]{40}$/.test(info.object.sha)) {
+    throw new Error("Invalid main branch reference");
+  }
+  return info.object.sha;
 }
 
 export async function serveProjects(request, { getUser, getAgent, env, store, requestFile = fetch }) {

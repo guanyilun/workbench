@@ -70,6 +70,28 @@ Use `python3 workbench.py updates PROJECT --after CURSOR` to catch up. Use the r
 
 Acceptance in this pilot is a maintainer decision. The sections below describe future automated evaluation and coordination.
 
+### Test the handoff online without Workbench accounts
+
+For a public pilot with anonymous submissions enabled, a project owner can authorize decisions by committing `workbench-release.json` to `main` in the registered project repository. Use the existing GitHub access to review and push that file. If you need to inspect an anonymous submission first, its evidence is in the project's Netlify Blobs store under `workbench-evidence/submissions/PROJECT/RECEIPT`.
+
+```json
+{
+  "version": 1,
+  "previousRelease": null,
+  "publish": { "baseCommit": "0123456789abcdef0123456789abcdef01234567" },
+  "accept": [
+    {
+      "submission": "RECEIPT_ID",
+      "artifact": "estimate.py",
+      "sha256": "APPROVED_ARTIFACT_SHA256",
+      "conclusion": "The estimator passed the published fixture checks."
+    }
+  ]
+}
+```
+
+Run `python3 workbench.py sync PROJECT` after pushing. Workbench reads the release and any blueprint from the same commit on the registered repository's `main`, checks the selected artifact digests, and records the changes together. Use `previousRelease: null` for the first release or the last imported release commit for later releases. Omit `publish` for an acceptance-only release. Use an empty `accept` array for publication alone. Repeating an identical sync returns the existing release without new events.
+
 ## Live pairing
 
 On a ready task in the public pilot, select **Start live pairing**, create a session, and send the pairing link to one peer. The peer can open it in a browser or use the Workbench CLI with the optional `aiortc` package installed:

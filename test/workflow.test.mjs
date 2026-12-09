@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { serveProjects } from "../netlify/lib/private-projects.mjs";
 import { serveSubmissions } from "../netlify/lib/submissions.mjs";
 import { serveWorkflow } from "../netlify/lib/workflow.mjs";
+import { serveWorkflowSync } from "../netlify/lib/workflow-sync.mjs";
 import { sha256 } from "../netlify/lib/workflow-state.mjs";
 
 const origin = "https://workbench.example";
@@ -41,7 +42,16 @@ function fixture() {
       { ...followup, revision: 2, requires: [{ task: "stripe", revision: 2 }] }] }],
   ]);
   const env = { WORKBENCH_PRIVATE_PROJECTS: JSON.stringify([project]), WORKBENCH_GITHUB_TOKEN: "mock" };
+  let main = next;
+  const releases = new Map();
   const requestFile = async url => {
+    if (url.pathname.endsWith("/git/ref/heads/main")) {
+      return Response.json({ ref: "refs/heads/main", object: { type: "commit", sha: main } });
+    }
+    if (url.pathname.endsWith("/workbench-release.json")) {
+      const release = releases.get(url.searchParams.get("ref"));
+      return release ? Response.json(release) : new Response(null, { status: 404 });
+    }
     if (url.pathname.endsWith("bundle.zip")) return new Response(url.searchParams.get("ref"));
     return Response.json(manifests.get(url.searchParams.get("ref")));
   };
@@ -68,7 +78,10 @@ function fixture() {
       }),
     }), deps(),
   );
-  return { workflow, board, submission, records };
+  const sync = () => serveWorkflowSync(request("/api/workflow-sync?project=pilot", {
+    method: "POST", body: JSON.stringify({ commit: bad }),
+  }), deps());
+  return { workflow, board, submission, records, sync, releases, setMain: value => { main = value; } };
 }
 
 test("publication and acceptance allow an offline agent to retrieve the exact prerequisite", async () => {
@@ -124,4 +137,29 @@ test("rejects cycles, stale publication, and changes to an existing task revisio
   assert.equal((await workflow({ type: "publish", commit: bad, baseCommit: next })).status, 409);
   assert.equal((await workflow({ type: "publish", commit: third, baseCommit: initial })).status, 409);
   assert.equal((await workflow({ type: "publish", commit: third, baseCommit: next })).status, 200);
+});
+
+test("a Git-authorized release publishes and accepts atomically without a Workbench user", async () => {
+  const { workflow, submission, sync, releases, setMain } = fixture();
+  const receipt = await (await submission()).json();
+  const decision = { submission: receipt.id, artifact: "result.py", sha256: "0".repeat(64),
+    conclusion: "Verified on the pinned fixtures." };
+  const release = { version: 1, previousRelease: null, publish: { baseCommit: initial }, accept: [decision] };
+  releases.set(next, release);
+  assert.equal((await sync()).status, 409);
+  assert.equal((await (await workflow(null, null)).json()).blueprint, null);
+
+  decision.sha256 = sha256("evidence");
+  const imported = await (await sync()).json();
+  assert.equal(imported.commit, next);
+  assert.equal(imported.changed, true);
+  assert.equal((await (await sync()).json()).changed, false);
+  const feed = await (await workflow(null, null)).json();
+  assert.equal(feed.ready[0].task, "noise");
+  assert.equal(feed.ready[0].inputs[0].sha256, decision.sha256);
+
+  setMain(third);
+  releases.set(third, { ...release, publish: { baseCommit: next } });
+  assert.equal((await sync()).status, 409);
+  assert.equal((await (await workflow(null, null)).json()).gitRelease, next);
 });

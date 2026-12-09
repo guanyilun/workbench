@@ -64,6 +64,7 @@ export async function serveWorkflow(request, { store, env, getUser, getAgent, ve
         project: project.id,
         blueprint: blueprint ? { version: blueprint.version, sourceCommit: blueprint.commit } : null,
         registeredCommit: project.commit,
+        gitRelease: state?.gitRelease?.commit ?? null,
         ready: tasks.filter(task => task.status === "Ready" && (blueprint || !task.requires?.length)).map(task => ({
           task: task.id, revision: task.revision, sourceCommit: task.sourceCommit,
           inputs: task.inputs.map(item => ({

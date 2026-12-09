@@ -337,6 +337,8 @@ def main():
     updates = commands.add_parser("updates", help="Read a project's activity since a cursor")
     updates.add_argument("project")
     updates.add_argument("--after", type=int, default=0)
+    sync = commands.add_parser("sync", help="Import a release committed to the project repository")
+    sync.add_argument("project")
     auth = commands.add_parser("auth")
     auth.add_argument("project")
     fetch = commands.add_parser("prepare")
@@ -372,6 +374,8 @@ def main():
         return
     if args.command == "projects":
         result = api(origin, "/api/projects")
+    elif args.command == "sync":
+        result = api(origin, "/api/workflow-sync?" + urlencode({"project": args.project}), method="POST")
     elif args.command == "updates":
         path = "/api/workflow?" + urlencode({"project": args.project, "after": args.after})
         try:
