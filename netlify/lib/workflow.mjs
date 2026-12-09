@@ -57,16 +57,19 @@ export async function serveWorkflow(request, { store, env, getUser, getAgent, ve
       const page = events.slice(after, after + 100);
       const cursor = page.at(-1)?.cursor ?? after;
       const blueprint = blueprintView(state);
+      const tasks = blueprint?.tasks ?? (await (
+        await githubFile(project, "project.json", env.WORKBENCH_GITHUB_TOKEN, requestFile)
+      ).json()).tasks.map(task => ({ ...task, sourceCommit: project.commit, inputs: [] }));
       return json({
         project: project.id,
         blueprint: blueprint ? { version: blueprint.version, sourceCommit: blueprint.commit } : null,
         registeredCommit: project.commit,
-        ready: blueprint?.tasks.filter(task => task.status === "Ready").map(task => ({
+        ready: tasks.filter(task => task.status === "Ready" && (blueprint || !task.requires?.length)).map(task => ({
           task: task.id, revision: task.revision, sourceCommit: task.sourceCommit,
           inputs: task.inputs.map(item => ({
             decision: item.id, filename: item.artifact, sha256: item.sha256, href: acceptedArtifactUrl(project.id, item.id),
           })),
-        })) ?? [],
+        })),
         cursor,
         hasMore: cursor < events.length,
         events: page.filter(item => roles.reviewer || item.type !== "submission_received").map(withoutActor),

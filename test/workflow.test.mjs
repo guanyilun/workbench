@@ -73,6 +73,9 @@ function fixture() {
 
 test("publication and acceptance allow an offline agent to retrieve the exact prerequisite", async () => {
   const { workflow, board, submission } = fixture();
+  const registered = await (await workflow(null, null)).json();
+  assert.equal(registered.blueprint, null);
+  assert.deepEqual(registered.ready, [{ task: "stripe", revision: 1, sourceCommit: initial, inputs: [] }]);
   const uploaded = await submission();
   assert.equal(uploaded.status, 201);
   const receipt = await uploaded.json();
