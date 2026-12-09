@@ -1,2 +1,5 @@
 [build]
   publish = "web/dist"
+
+[functions]
+  directory = "netlify/functions"

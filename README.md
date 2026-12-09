@@ -2,7 +2,7 @@
 
 Workbench coordinates research tasks and evidence across contributors. Each research project hosts its own task definitions, data references, verification code, and artifacts.
 
-The current interface is a read-only task board. Serve it locally with:
+The current interface is a read-only task board. Serve the public board locally with:
 
 ```sh
 python3 -m http.server --bind 127.0.0.1 --directory web/dist 8765
@@ -16,7 +16,31 @@ Add an entry to `web/dist/projects.json`. Each entry has a display `name` and a 
 
 A project manifest contains an optional `description` and a `tasks` array. Each task has an `id`, `title`, `revision`, `status`, and `question`. Optional `sections` contain `title` and `text` fields. Optional `links` contain `label` and `href` fields for bundles, evidence, or source. Relative links resolve against the manifest URL.
 
-The following sections describe the planned collaboration service. Contributor accounts, submissions, review, and evaluation are pending.
+The following sections describe the planned collaboration service. Submissions, review, and evaluation are pending.
+
+## Serve a private project on Netlify
+
+Enable Netlify Identity and set registration to **Invite only** before inviting users. Assign the project's role to each collaborator in Netlify Identity. The board shows private projects only to signed-in users with the matching role.
+
+Set these environment variables for production Functions in Netlify:
+
+- `WORKBENCH_GITHUB_TOKEN` is a GitHub fine-grained token with **Contents: Read-only** on the project repository.
+- `WORKBENCH_PRIVATE_PROJECTS` is a JSON array of project registrations. Each entry specifies the GitHub repository, full commit SHA, Identity role, and the root-level JSON or ZIP artifacts that may be downloaded.
+
+```json
+[
+  {
+    "id": "example",
+    "name": "Example project",
+    "repository": "owner/project-repository",
+    "commit": "0123456789abcdef0123456789abcdef01234567",
+    "role": "example-collaborator",
+    "artifacts": ["task-bundle.zip", "results.json"]
+  }
+]
+```
+
+The function reads `project.json` and the approved artifacts at that commit from GitHub. The browser gets same-origin download links, and each download checks the user's role again. Redeploy after changing the configuration.
 
 ## Proposed online research desk
 

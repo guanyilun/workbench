@@ -5,6 +5,11 @@ const tasks = document.querySelector("#tasks");
 const detail = document.querySelector("#detail");
 const workspace = document.querySelector(".workspace");
 const loadStatus = document.querySelector(".load-status");
+const signIn = document.querySelector("#sign-in");
+const signOut = document.querySelector("#sign-out");
+const sessionStatus = document.querySelector("#session-status");
+const projectsApi = "/.netlify/functions/projects";
+const sessionApi = "/.netlify/functions/session";
 
 function element(tag, text, className) {
   const node = document.createElement(tag);
@@ -21,8 +26,8 @@ function webUrl(path, base) {
   return url;
 }
 
-async function readJson(url) {
-  const response = await fetch(url);
+async function readJson(url, signal) {
+  const response = await fetch(url, { signal });
   if (!response.ok) throw new Error(`Request failed (${response.status})`);
   return response.json();
 }
@@ -84,22 +89,67 @@ async function loadProject(entry, signal) {
   loadStatus.textContent = "Loading project…";
   try {
     const manifestUrl = webUrl(entry.manifest, registryUrl);
-    const project = await readJson(manifestUrl);
+    const project = await readJson(manifestUrl, signal);
     if (!signal.aborted) showProject(project, manifestUrl);
   } catch {
-    if (!signal.aborted) loadStatus.textContent = "This project could not load.";
+    if (!signal.aborted) {
+      loadStatus.textContent = "This project could not load. Reload to check whether your session expired.";
+    }
   }
+}
+
+async function changeSession(data, button) {
+  sessionStatus.textContent = "";
+  button.disabled = true;
+  try {
+    const response = await fetch(sessionApi, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(data),
+    });
+    if (!response.ok) throw new Error("Session update failed");
+    location.reload();
+  } catch {
+    sessionStatus.textContent = "Could not complete that request. Check your credentials or invite link and try again.";
+    button.disabled = false;
+  }
+}
+
+async function privateProjects() {
+  const token = new URLSearchParams(location.hash.slice(1)).get("invite_token");
+  if (token) {
+    history.replaceState(null, "", location.pathname + location.search);
+    document.querySelector("#sign-in-title").textContent = "Accept invite";
+    document.querySelector("#email-label").hidden = true;
+    signIn.elements.email.required = false;
+    signIn.elements.password.autocomplete = "new-password";
+    signIn.querySelector("button").textContent = "Set password";
+  }
+
+  const session = await readJson(projectsApi).catch(() => null);
+  if (!session && !token) return [];
+  signIn.hidden = Boolean(session?.signedIn && !token);
+  signOut.hidden = !session?.signedIn;
+  signIn.addEventListener("submit", event => {
+    event.preventDefault();
+    const { email, password } = Object.fromEntries(new FormData(signIn));
+    const data = token ? { action: "invite", token, password } : { action: "login", email, password };
+    changeSession(data, signIn.querySelector("button"));
+  });
+  signOut.addEventListener("click", () => changeSession({ action: "logout" }, signOut));
+  return session?.projects ?? [];
 }
 
 async function start() {
   try {
-    const registry = await readJson(registryUrl);
-    if (!registry.projects.length) {
+    const [registry, restricted] = await Promise.all([readJson(registryUrl), privateProjects()]);
+    const entries = [...registry.projects, ...restricted];
+    if (!entries.length) {
       loadStatus.textContent = "No projects have been registered yet.";
       return;
     }
 
-    for (const [index, entry] of registry.projects.entries()) {
+    for (const [index, entry] of entries.entries()) {
       const option = element("option", entry.name);
       option.value = index;
       projects.append(option);
@@ -109,7 +159,7 @@ async function start() {
     function onProjectChange() {
       request?.abort();
       request = new AbortController();
-      return loadProject(registry.projects[projects.value], request.signal);
+      return loadProject(entries[projects.value], request.signal);
     }
 
     document.querySelector("#project-choice").hidden = false;

@@ -1,0 +1,7 @@
+{
+  "name": "scientific-workbench",
+  "private": true,
+  "dependencies": {
+    "@netlify/identity": "2.0.1"
+  }
+}
