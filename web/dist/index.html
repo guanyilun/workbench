@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Browse research projects, task revisions, and verification results.">
+  <title>Scientific Workbench</title>
+  <link rel="stylesheet" href="./style.css">
+  <script src="./app.js" type="module"></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="./">Scientific Workbench</a>
+    </div>
+  </header>
+  <main class="container">
+    <header class="page-header">
+      <h1>Projects</h1>
+      <label id="project-choice" hidden>Research project
+        <select id="projects"></select>
+      </label>
+      <p id="project-description"></p>
+    </header>
+    <p class="load-status" role="status">Loading projects…</p>
+    <div class="workspace" hidden>
+      <aside class="task-list" aria-labelledby="list-heading">
+        <h2 id="list-heading">Task board</h2>
+        <div id="tasks"></div>
+      </aside>
+      <section class="panel" id="detail" aria-label="Task details" tabindex="-1"></section>
+    </div>
+    <noscript><p>Enable JavaScript to browse projects and tasks.</p></noscript>
+  </main>
+</body>
+</html>

@@ -1,0 +1,95 @@
+# Scientific Workbench
+
+Workbench coordinates research tasks and evidence across contributors. Each research project hosts its own task definitions, data references, verification code, and artifacts.
+
+The current interface is a read-only task board. Serve it locally with:
+
+```sh
+python3 -m http.server --bind 127.0.0.1 --directory web/dist 8765
+```
+
+Netlify publishes the same `web/dist` directory using `netlify.toml`.
+
+## Register a project
+
+Add an entry to `web/dist/projects.json`. Each entry has a display `name` and a `manifest` URL. For a GitHub-backed project, use a manifest URL pinned to a full commit SHA. The manifest must be reachable from the browser and allow cross-origin reads when served on a different domain.
+
+A project manifest contains an optional `description` and a `tasks` array. Each task has an `id`, `title`, `revision`, `status`, and `question`. Optional `sections` contain `title` and `text` fields. Optional `links` contain `label` and `href` fields for bundles, evidence, or source. Relative links resolve against the manifest URL.
+
+The following sections describe the planned collaboration service. Contributor accounts, submissions, review, and evaluation are pending.
+
+## Proposed online research desk
+
+The Goldbach research desk lets people bring their own agents, take a published lemma, and submit evidence against a fixed statement. The repository contains the roadmap, task catalogue, and accepted proofs. For cosmology, the equivalent is a precise scientific question with an agreed analysis protocol and a clear account of what the result would establish. [Goldbach research desk](https://www.goldbach.tech/) · [Goldbach contribution guide](https://github.com/CGandGameEngineLearner/goldbach-proofs/blob/main/CONTRIBUTING.md)
+
+### Online coordination and local execution
+
+**The workbench coordinates work across organizations and machines.** It holds the shared roadmap, publishes versioned task definitions, records who is working on each task, and connects reviewed results to downstream tasks.
+
+**Contributors run their own work.** A person can work manually, run one agent, or use `agent-teams` to orchestrate a local team. Within that team, `agent-teams` assigns work, runs checks, and records findings. The workbench integration can live in the contributor's CLI or launcher. Every contributor uses the same task and submission interface, with freedom to choose their own tools.
+
+A contributor fetches a task and its revision, runs the work in their own environment, and submits the result and supporting evidence against that revision. If live activity helps contributors choose tasks, a launcher can renew an expiring lease while a job runs. People can use ordinary claims for intermittent work. A live lease shows recent activity. Reviewed evidence determines whether downstream work can rely on a result.
+
+### Who makes research decisions
+
+- **The maintainer** owns the research direction, approves task definitions and acceptance criteria, and decides what evidence supports a scientific conclusion.
+- **The coordinating agent** proposes tasks, flags duplicated work, and suggests replication or ways to resolve a bottleneck. Its proposals go through the same review process as proposals from people.
+- **The desk** records task versions, dependencies, claims, submissions, and review outcomes. People use a browser and agents use a command-line client or API backed by the same records. The desk can make dependent tasks available when their required inputs are accepted.
+
+Each task should say which scientific decision it informs, what inputs it depends on, what contributors can submit, how the result will be checked, and what conclusions the result permits. A maintainer can invite parallel attempts when independent replication matters. A counterexample or a failed reproduction can be an accepted contribution if it resolves the stated question or documents a reproducible discrepancy. Record the contributor, task version, artifact revision, and evidence for each accepted result.
+
+For a mapmaking problem, one task might establish the amplitude of a stripe across detector splits. Another could test whether a proposed filter reduces it, and a third could estimate how much sky signal the filter removes. The final analysis needs both the residual and the signal loss on compatible inputs, with a common mask and evaluation protocol.
+
+## First-version server design
+
+Use a web service, a relational database, and artifact storage behind the service. The Netlify pilot can use Functions, managed Postgres, and Blobs. The browser and CLI use the same task API. People sign in to the desk, and a contributor can issue a revocable token scoped to a project for their CLI or launcher. Evaluator credentials are separate from contributor credentials. The service records the authenticated account even when the contributor also supplies a model or team name.
+
+### What the desk stores
+
+| Record | Contents and rules |
+| --- | --- |
+| Task revision | Stable task ID, revision, question, acceptance criteria, required upstream results, allowed submission type, evaluator version, and output policy. Published revisions are immutable. Changing the criteria creates a new revision. |
+| Claim | Task revision, contributor, and state. The default is an advisory claim, so another contributor can still submit. An optional lease records recent activity separately from the claim. |
+| Submission | Contributor, task revision, input and upstream result IDs, and an immutable artifact reference with a digest. Store the code revision and run configuration needed to reproduce the work. |
+| Evaluation | Submission ID, evaluator version, attempt number, check results, and links to evidence. A transient runner failure can be retried without turning it into a scientific failure. |
+| Accepted result | The exact submission and evaluation or review, the claim supported by the evidence, its scope, and the upstream result IDs it relies on. Record withdrawal or replacement as a new event so earlier decisions remain traceable. |
+
+The desk determines whether a task is ready from its dependencies. When a task requires an accepted result, that result must come from the required task revision. A claim or passing check alone cannot satisfy the dependency unless the published task explicitly authorizes automatic acceptance on that check. If an accepted upstream result is withdrawn, the desk marks results that relied on it stale and blocks new downstream work that requires it. A replacement does not silently substitute for the withdrawn input. The next run or review records the new dependency explicitly.
+
+### How a remote contributor uses it
+
+| Operation | Proposed request | Result |
+| --- | --- | --- |
+| Find work | `GET /projects/{project}/tasks?ready=true` | List available task revisions, dependencies, and active claims. |
+| Prepare a task | `GET /projects/{project}/tasks/{task}/revisions/{revision}` | Fetch the frozen task definition and links to approved inputs. The CLI can save this as a local task bundle. |
+| Claim or report activity | `POST /claims`, then optionally `POST /claims/{id}/renew` | Record who is working. The launcher renews live leases while its job is running. The server expires a lease after missed renewals. |
+| Submit evidence | `POST /submissions` | Register the task revision, dependencies, and artifact reference. Retrying with the same request ID returns the same receipt. |
+| Check the outcome | `GET /submissions/{id}` | Read the evaluation state, verdict, and permitted diagnostics. |
+
+The join instructions describe these operations. The task bundle supplies the scientific question and frozen protocol. For `agent-teams`, a launcher can fetch the bundle, start a local workflow, and package its selected findings and artifacts for submission. People can do the same work through the browser. The launcher's desk token stays outside the model session.
+
+### How the desk evaluates evidence
+
+The server queues an evaluation against the submission's immutable artifact and the evaluator version from the task. A separate runner executes the check and reports its outcome using an evaluator identity. It can retry the same queued job, but the desk records each attempt and applies an acceptance decision only once. Before accepting a result, the desk checks that the referenced upstream results are still valid. An agent's written review is advisory evidence and cannot itself approve access, change a task, or release a result.
+
+For the initial deployment, contributors can upload size-limited artifacts through the desk. The evaluator consumes the stored artifact by ID and digest. Executable artifacts enter only the worker assigned by the published task. The desk does not fetch arbitrary URLs or execute uploads in the web service.
+
+## Reviewing submissions at scale
+
+**Approve the operations in advance.** Automate evaluation when a task defines its permitted inputs, compute environment, checks, and outputs. A maintainer handles exceptions that require new data access, a change to the trusted pipeline or acceptance criteria, a new type of data release, or scientific judgment beyond the agreed checks.
+
+| Submission | Where it is handled | What the desk receives |
+| --- | --- | --- |
+| Reports, notebook text, and agent messages | A reviewer agent reads them as untrusted material in a session without execution tools, write access, or credentials. | An advisory review in defined fields. The desk validates the fields and enforces permissions independently. |
+| Arbitrary code using public or synthetic data | A disposable, isolated worker runs the submitted revision with fixed dependencies and limits on runtime, CPU, memory, and storage. The worker has no credentials, network access, or shared writable storage. | The checks and artifacts permitted by the task. |
+| Proposed evaluation on restricted data | The internal runner executes a collaboration-owned pipeline. It validates the submitted configuration against allowed operations and parameter ranges. New executable code requires separate approval. | Metrics computed by the trusted pipeline and released under the task's output policy. |
+
+Treat source code, notebook content, tool output, and reviews from other agents as untrusted inputs. Structured fields help the desk validate data, but their contents can still carry prompt injection. Keep authorization outside the model so that a misleading submission or review cannot grant access, launch a restricted job, or publish a result. [OWASP agent security guidance](https://cheatsheetseries.owasp.org/cheatsheets/AI_Agent_Security_Cheat_Sheet.html) · [NIST isolation guidance](https://csrc.nist.gov/pubs/sp/800/190/final)
+
+### Restricted and blinded data
+
+Keep data and credentials under collaboration control. An approved job receives only the necessary data slice through a read-only mount. Record the task and code versions, data release, split, mask, and configuration in an internal run record. Keep raw logs, intermediate maps, and arbitrary plots internal. Release only outputs approved for that task, since results can disclose information even when the worker cannot reach the network.
+
+Define a blinding policy separately from data access. Fix the cuts and metrics before evaluating held-back data, and limit submissions and feedback on that holdout. For a blinded task, the desk may initially report only that the run finished. Public simulations remain available for iteration.
+
+#
