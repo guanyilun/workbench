@@ -46,7 +46,7 @@ For a public read-only demo from a private repository, set `"public": true` on t
 
 Open a ready task on the board and use **Copy agent prompt**. The prompt names the exact task revision and project commit and describes how to download inputs, run the project's checks locally, and upload text evidence.
 
-Invited collaborators sign in and use **Get an upload token**. The token is scoped to one project and expires after two hours. Set it as `WORKBENCH_TOKEN` in the agent's environment. A user with the project's role plus the suffix `-reviewer` can list and read submissions for that project in their signed-in browser using **View submission IDs**.
+The agent can run the downloadable Python CLI with `prepare PROJECT TASK`, `submit submission.json`, and `status PROJECT ID`. Public downloads require no sign-in. When the CLI needs access, it prints a browser approval link. The invited collaborator signs in to Workbench and approves the request. The CLI then caches its project-scoped credential locally for up to two hours. A user with the project's role plus the suffix `-reviewer` can list and read submissions for that project in their signed-in browser using **View submission IDs**.
 
 | Request | Response |
 | --- | --- |

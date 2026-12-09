@@ -1,0 +1,218 @@
+#!/usr/bin/env python3
+"""Download Workbench tasks and submit evidence using browser approval."""
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import secrets
+import sys
+import tempfile
+import time
+from pathlib import Path
+from urllib.error import HTTPError, URLError
+from urllib.parse import parse_qs, urlencode, urljoin, urlsplit
+from urllib.request import HTTPRedirectHandler, Request, build_opener
+
+DEFAULT_ORIGIN = "https://scientific-workbench.netlify.app"
+MAX_SUBMISSION = 256 * 1024
+APPROVAL_SECONDS = 600
+TOKEN_PATTERN = re.compile(r"wb_[A-Za-z0-9_-]{43}")
+PROJECT_PATTERN = re.compile(r"[a-z0-9-]+")
+
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+class WorkbenchError(Exception):
+    pass
+
+
+class AccessError(WorkbenchError):
+    pass
+
+
+def api(origin, path, *, token=None, body=None, raw=False):
+    url = urljoin(origin, path)
+    if urlsplit(url).netloc != urlsplit(origin).netloc or urlsplit(url).scheme != "https":
+        raise WorkbenchError("Workbench can only send requests to the configured HTTPS origin.")
+    headers = {"Accept": "application/json"}
+    if token:
+        headers["Authorization"] = "Bearer " + token
+    if body is not None:
+        headers["Content-Type"] = "application/json"
+    request = Request(url, data=body, headers=headers)
+    try:
+        with build_opener(NoRedirect()).open(request, timeout=25) as response:
+            content = response.read()
+    except HTTPError as error:
+        try:
+            message = json.loads(error.read(16_384)).get("error")
+        except (ValueError, AttributeError):
+            message = None
+        reason = message or f"Workbench returned HTTP {error.code}."
+        if error.code == 401:
+            raise AccessError(reason) from None
+        raise WorkbenchError(reason) from None
+    except (OSError, URLError) as error:
+        raise WorkbenchError(f"Could not reach Workbench: {error}") from None
+
+    if raw:
+        return content
+    try:
+        return json.loads(content)
+    except ValueError:
+        raise WorkbenchError("Workbench returned invalid JSON.") from None
+
+
+def token_path(origin, project):
+    config_root = Path(os.environ.get("XDG_CONFIG_HOME") or (Path.home() / ".config"))
+    key = hashlib.sha256(f"{origin}/{project}".encode()).hexdigest()
+    return config_root / "scientific-workbench" / (key + ".token")
+
+
+def cached_token(origin, project):
+    try:
+        token = token_path(origin, project).read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    return token if TOKEN_PATTERN.fullmatch(token) else None
+
+
+def save_token(origin, project, token):
+    path = token_path(origin, project)
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as handle:
+        temporary = Path(handle.name)
+        try:
+            handle.write(token + "\n")
+            handle.close()
+            temporary.replace(path)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+def authorize(origin, project):
+    if not isinstance(project, str) or not PROJECT_PATTERN.fullmatch(project):
+        raise WorkbenchError("Specify a valid project ID.")
+    query = urlencode({"project": project})
+    endpoint = "/api/agent-token?" + query
+    token = cached_token(origin, project)
+    if token and api(origin, endpoint, token=token).get("authorized"):
+        return token
+
+    token = "wb_" + secrets.token_urlsafe(32)
+    approval = urlencode({
+        "project": project,
+        "request": hashlib.sha256(token.encode()).hexdigest(),
+        "created": int(time.time() * 1000),
+    })
+    print(
+        f"Ask the contributor to open this link in their browser and approve agent access:\n"
+        f"{origin}/#authorize-agent?{approval}\nWaiting for approval (up to 10 minutes).",
+        file=sys.stderr,
+        flush=True,
+    )
+
+    deadline = time.monotonic() + APPROVAL_SECONDS
+    while time.monotonic() < deadline:
+        time.sleep(4)
+        if api(origin, endpoint, token=token).get("authorized"):
+            save_token(origin, project, token)
+            return token
+    raise WorkbenchError("Agent approval timed out. Run the command again to get a new link.")
+
+
+def manifest(origin, project):
+    path = "/api/projects?" + urlencode({"project": project})
+    token = cached_token(origin, project)
+    try:
+        return api(origin, path, token=token), token
+    except AccessError:
+        try:
+            return api(origin, path), None
+        except AccessError:
+            token = authorize(origin, project)
+            return api(origin, path, token=token), token
+
+
+def save_download(path, content):
+    if path.exists():
+        if path.read_bytes() != content:
+            raise WorkbenchError(f"{path} contains different data. Choose a new output directory.")
+        return
+    with path.open("xb") as handle:
+        handle.write(content)
+
+
+def prepare(origin, project, task_id, directory):
+    data, token = manifest(origin, project)
+    task = next((item for item in data["tasks"] if item["id"] == task_id), None)
+    if task is None:
+        raise WorkbenchError("Task not found in this project.")
+    directory.mkdir(parents=True, exist_ok=True)
+    record = {"project": data["projectId"], "sourceCommit": data["sourceCommit"], "task": task}
+    save_download(directory / "task.json", (json.dumps(record, indent=2) + "\n").encode())
+    for link in task.get("links", []):
+        href = link["href"]
+        query = parse_qs(urlsplit(href).query)
+        file = query.get("artifact", [""])[0]
+        if not re.fullmatch(r"[a-zA-Z0-9_.-]+\.(zip|json)", file):
+            continue
+        save_download(directory / file, api(origin, href, token=token, raw=True))
+    return record
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--origin", default=DEFAULT_ORIGIN, help="Workbench HTTPS origin")
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("projects")
+    auth = commands.add_parser("auth")
+    auth.add_argument("project")
+    fetch = commands.add_parser("prepare")
+    fetch.add_argument("project")
+    fetch.add_argument("task")
+    fetch.add_argument("--directory", type=Path, default=Path("workbench-task"))
+    submit = commands.add_parser("submit")
+    submit.add_argument("file", type=Path)
+    status = commands.add_parser("status")
+    status.add_argument("project")
+    status.add_argument("id")
+    args = parser.parse_args()
+    origin = args.origin.rstrip("/")
+    address = urlsplit(origin)
+    if address.scheme != "https" or not address.hostname or address.username or address.path or address.query or address.fragment:
+        raise WorkbenchError("Use the Workbench HTTPS origin without a path or credentials.")
+
+    if args.command == "projects":
+        result = api(origin, "/api/projects")
+    elif args.command == "auth":
+        authorize(origin, args.project)
+        result = {"authorized": True, "project": args.project}
+    elif args.command == "prepare":
+        result = prepare(origin, args.project, args.task, args.directory)
+    elif args.command == "submit":
+        with args.file.open("rb") as handle:
+            body = handle.read(MAX_SUBMISSION + 1)
+        if len(body) > MAX_SUBMISSION:
+            raise WorkbenchError("Submissions may be up to 256 KiB.")
+        submission = json.loads(body)
+        if not isinstance(submission, dict):
+            raise WorkbenchError("The submission file must contain a JSON object.")
+        token = authorize(origin, submission.get("project"))
+        result = api(origin, "/api/submissions", token=token, body=body)
+    else:
+        token = authorize(origin, args.project)
+        result = api(origin, "/api/submissions?" + urlencode({"id": args.id}), token=token)
+    print(json.dumps(result, indent=2))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (WorkbenchError, OSError, ValueError) as error:
+        sys.exit(str(error))

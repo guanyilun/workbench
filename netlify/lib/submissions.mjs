@@ -2,6 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { configuredProjects, githubFile, json } from "./private-projects.mjs";
 
 const TOKEN_LIFETIME = 2 * 60 * 60 * 1000;
+const APPROVAL_LIFETIME = 10 * 60 * 1000;
 const MAX_BODY = 256 * 1024;
 
 const sha256 = value => createHash("sha256").update(value).digest("hex");
@@ -15,6 +16,18 @@ export async function readAgentToken(authorization, store) {
 }
 
 export async function issueToken(request, { getUser, verifyOrigin, store, env }) {
+  const query = new URL(request.url).searchParams;
+  if (request.method === "GET") {
+    try {
+      const agent = await readAgentToken(request.headers.get("authorization") ?? "", store);
+      if (!agent || agent.projectId !== query.get("project")) {
+        return json({ authorized: false }, 202);
+      }
+      return json({ authorized: true, expiresAt: new Date(agent.expiresAt).toISOString() });
+    } catch {
+      return json({ error: "Could not check agent authorization" }, 503);
+    }
+  }
   if (request.method !== "POST") return json({ error: "Use POST" }, 405);
 
   try {
@@ -27,14 +40,29 @@ export async function issueToken(request, { getUser, verifyOrigin, store, env })
     const user = await getUser();
     if (!user) return json({ error: "Sign in to create an upload token" }, 401);
 
-    const projectId = new URL(request.url).searchParams.get("project");
+    const projectId = query.get("project");
     const project = configuredProjects(env.WORKBENCH_PRIVATE_PROJECTS).find(entry => entry.id === projectId);
     if (!project?.role || !user.roles?.includes(project.role)) {
       return json({ error: "A collaborator role is required for this project" }, 403);
     }
 
-    const token = "wb_" + randomBytes(32).toString("base64url");
     const expiresAt = Date.now() + TOKEN_LIFETIME;
+    if (query.has("request")) {
+      const digest = query.get("request");
+      const created = Number(query.get("created"));
+      const now = Date.now();
+      if (!/^[a-f0-9]{64}$/.test(digest) || !Number.isSafeInteger(created) ||
+          created > now + 30_000 || created < now - APPROVAL_LIFETIME) {
+        return json({ error: "This approval link is invalid or expired. Restart the agent's sign-in." }, 400);
+      }
+      const { modified } = await store.setJSON("tokens/" + digest, {
+        projectId, userId: user.id, expiresAt,
+      }, { onlyIfNew: true });
+      if (!modified) return json({ error: "This sign-in request was already used" }, 409);
+      return json({ authorized: true, expiresAt: new Date(expiresAt).toISOString() }, 201);
+    }
+
+    const token = "wb_" + randomBytes(32).toString("base64url");
     await store.setJSON("tokens/" + sha256(token), { projectId, userId: user.id, expiresAt });
     return json({ token, expiresAt: new Date(expiresAt).toISOString() }, 201);
   } catch {

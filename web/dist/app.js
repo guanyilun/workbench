@@ -33,23 +33,24 @@ async function readJson(url, signal) {
   return response.json();
 }
 
-function agentInstructions(project, task, manifestUrl, entry) {
+function agentInstructions(project, task, manifestUrl) {
   const instructions = element("details", undefined, "agent-instructions");
   instructions.append(element("summary", "Work on this task with an agent"));
   const prompt = element("textarea");
   prompt.readOnly = true;
   prompt.rows = 10;
   prompt.setAttribute("aria-label", "Agent prompt");
-  const uploadUrl = new URL("/api/submissions", location.origin);
+  const cliUrl = new URL("/workbench.py", location.origin);
   prompt.value = [
     "Work on a Scientific Workbench research task.",
-    `Fetch the JSON project manifest at ${manifestUrl}. Select task "${task.id}" revision ${task.revision} and confirm sourceCommit is ${project.sourceCommit}.`,
-    "Read the task question, inputs, submission format, and acceptance criterion. Resolve task links relative to the manifest URL and download the task bundle. If project requests require sign-in, use the upload token as a Bearer token on those Workbench API requests too. Send the token only to this Workbench origin. Work and run the supplied local checks in your own environment.",
+    `Download the Workbench CLI from ${cliUrl} and run python3 workbench.py prepare ${project.projectId} ${task.id} --directory workbench-task. If it prints an approval link, show me the link and wait for approval.`,
+    `Open task.json in that directory. Confirm task "${task.id}" revision ${task.revision} and sourceCommit ${project.sourceCommit}. The project manifest is at ${manifestUrl}.`,
+    "Read the question, inputs, submission format, and acceptance criterion. Then work and run the bundle's checks locally.",
     "Prepare a short report with the commands you ran, measured results, and any failures. Include the proposed solution and evidence as text files.",
-    `When the evidence is ready, POST JSON to ${uploadUrl} with Authorization: Bearer followed by the value of the WORKBENCH_TOKEN environment variable. If it is missing, give me the submission JSON and ask for a token. Keep the token out of prompts, files, and logs.`,
-    'Use the fields project, task, revision, sourceCommit, summary, and files. Each file is an object with name and content strings. Send Content-Type: application/json. The complete request may be up to 256 KiB.',
+    'Write submission.json with project, task, revision, sourceCommit, summary, and files. Each file is an object with name and content strings. Keep the request under 256 KiB.',
     `Set project to "${project.projectId}", task to "${task.id}", revision to ${task.revision}, and sourceCommit to "${project.sourceCommit}".`,
-    `Report the returned ID. Use GET ${uploadUrl}?id=<id> with the same authorization to check the receipt. A received submission is awaiting review.`,
+    "Run python3 workbench.py submit submission.json. If it prints an approval link, tell me to open it. The CLI uploads automatically after approval.",
+    `Report the returned ID. Check the receipt with python3 workbench.py status ${project.projectId} <id>. A received submission is awaiting review.`,
   ].join("\n\n");
   const feedback = element("p");
   feedback.setAttribute("role", "status");
@@ -66,44 +67,10 @@ function agentInstructions(project, task, manifestUrl, entry) {
   });
   instructions.append(prompt, copy);
 
-  if (entry.canUpload) {
-    const create = element("button", "Get an upload token");
-    create.type = "button";
-    create.addEventListener("click", async () => {
-      create.disabled = true;
-      try {
-        const query = new URLSearchParams({ project: project.projectId });
-        const response = await fetch("/api/agent-token?" + query, { method: "POST" });
-        if (!response.ok) throw new Error("Token request failed");
-        const { token } = await response.json();
-        const value = element("input");
-        value.type = "password";
-        value.readOnly = true;
-        value.value = token;
-        value.setAttribute("aria-label", "Upload token");
-        const copyToken = element("button", "Copy token");
-        copyToken.type = "button";
-        copyToken.addEventListener("click", async () => {
-          try {
-            await navigator.clipboard.writeText(token);
-            feedback.textContent = "Token copied. Set WORKBENCH_TOKEN in your agent's environment.";
-          } catch {
-            value.type = "text";
-            value.select();
-            feedback.textContent = "Copy the selected token and set WORKBENCH_TOKEN in your agent's environment.";
-          }
-        });
-        create.replaceWith(value, copyToken);
-        feedback.textContent = "Token ready. It expires in two hours.";
-      } catch {
-        create.disabled = false;
-        feedback.textContent = "Could not create a token. Check your collaborator access and try again.";
-      }
-    });
-    instructions.append(create);
-  } else {
-    instructions.append(element("p", "Invited collaborators can sign in to get an upload token."));
-  }
+  const download = element("a", "Download Workbench CLI");
+  download.href = cliUrl;
+  download.download = "workbench.py";
+  instructions.append(download);
   instructions.append(feedback);
   return instructions;
 }
@@ -131,7 +98,7 @@ function showTask(task, project, manifestUrl, entry) {
     links
   );
   if (project.projectId && project.sourceCommit && task.status.toLowerCase() === "ready") {
-    detail.append(agentInstructions(project, task, manifestUrl, entry));
+    detail.append(agentInstructions(project, task, manifestUrl));
   }
   if (entry.canReview) {
     const review = element("a", "View submission IDs");
@@ -199,6 +166,60 @@ async function changeSession(data, button) {
   }
 }
 
+function showAgentApproval(session) {
+  const prefix = "#authorize-agent?";
+  if (!location.hash.startsWith(prefix)) return;
+
+  const query = new URLSearchParams(location.hash.slice(prefix.length));
+  const projectId = query.get("project");
+  const request = query.get("request");
+  const created = query.get("created");
+  const panel = document.querySelector("#agent-approval");
+  panel.hidden = false;
+  panel.replaceChildren(element("h2", "Authorize an agent"));
+  if (!/^[a-z0-9-]+$/.test(projectId ?? "") || !/^[a-f0-9]{64}$/.test(request ?? "") ||
+      !/^\d{13}$/.test(created ?? "")) {
+    panel.append(element("p", "This approval link is invalid. Ask your agent to start sign-in again."));
+    return;
+  }
+  if (!session?.signedIn) {
+    collaboratorAccess.open = true;
+    panel.append(element("p", "Sign in below with your invited collaborator account to review this request."));
+    return;
+  }
+
+  const project = session.projects.find(entry =>
+    entry.canUpload && new URL(entry.manifest, location.origin).searchParams.get("project") === projectId
+  );
+  if (!project) {
+    panel.append(element("p", "Your account needs collaborator access to this project."));
+    return;
+  }
+
+  const feedback = element("p", `Approve access to ${project.name} for the agent that showed you this link.`);
+  feedback.setAttribute("role", "status");
+  const approve = element("button", "Approve agent", "button");
+  approve.type = "button";
+  approve.addEventListener("click", async () => {
+    approve.disabled = true;
+    try {
+      const response = await fetch("/api/agent-token?" + query, { method: "POST" });
+      const result = await response.json();
+      if (!response.ok) {
+        feedback.textContent = result.error ?? "Could not approve this agent.";
+        return;
+      }
+      history.replaceState(null, "", location.pathname + location.search);
+      approve.remove();
+      feedback.textContent = "Agent approved. You can return to your agent.";
+    } catch {
+      approve.disabled = false;
+      feedback.textContent = "Could not approve this agent. Try again.";
+    }
+  });
+  panel.append(feedback, approve);
+}
+
 async function privateProjects() {
   const token = new URLSearchParams(location.hash.slice(1)).get("invite_token");
   if (token) {
@@ -212,6 +233,7 @@ async function privateProjects() {
   }
 
   const session = await readJson(projectsApi).catch(() => null);
+  showAgentApproval(session);
   if (!session && !token) return [];
   collaboratorAccess.hidden = Boolean(session?.signedIn && !token);
   signOut.hidden = !session?.signedIn;

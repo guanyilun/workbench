@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import test from "node:test";
 import { serveProjects } from "../netlify/lib/private-projects.mjs";
 import { issueToken, readAgentToken, serveSubmissions } from "../netlify/lib/submissions.mjs";
@@ -35,8 +36,8 @@ function harness() {
     assert.equal(url.searchParams.get("ref"), project.commit);
     return Response.json({ tasks: [task, { ...task, id: "follow-up", status: "Planned" }] });
   };
-  const issue = async (session = getUser, requestOrigin = origin) => issueToken(
-    new Request(origin + "/api/agent-token?project=pilot", {
+  const issue = async (session = getUser, requestOrigin = origin, params = "") => issueToken(
+    new Request(origin + "/api/agent-token?project=pilot" + params, {
       method: "POST", headers: { Origin: requestOrigin },
     }),
     { store, env, getUser: session, verifyOrigin },
@@ -47,7 +48,10 @@ function harness() {
   const fetchProject = (path, options) => serveProjects(new Request(origin + path, options), {
     env, getUser: async () => null, getAgent: auth => readAgentToken(auth, store), requestFile,
   });
-  return { entries, issue, call, fetchProject };
+  const poll = token => issueToken(new Request(origin + "/api/agent-token?project=pilot", {
+    headers: { Authorization: "Bearer " + token },
+  }), { store, env });
+  return { entries, issue, call, fetchProject, poll };
 }
 
 function upload(token, payload = submission) {
@@ -107,4 +111,21 @@ test("expired tokens and oversized submissions are rejected", async () => {
   assert.equal((await call("/api/submissions", upload(token, large))).status, 413);
   for (const entry of entries.values()) entry.expiresAt = 0;
   assert.equal((await call("/api/submissions", upload(token))).status, 401);
+});
+
+test("browser approval grants only the matching CLI credential and cannot be reused", async () => {
+  const { issue, poll, call, entries } = harness();
+  const token = "wb_" + "A".repeat(43);
+  const digest = createHash("sha256").update(token).digest("hex");
+  const request = "&request=" + digest + "&created=";
+
+  assert.equal((await poll(token)).status, 202);
+  assert.equal((await issue(undefined, origin, request + (Date.now() - 700_000))).status, 400);
+  assert.equal((await issue(async () => null, origin, request + Date.now())).status, 401);
+  assert.equal((await issue(undefined, origin, request + Date.now())).status, 201);
+  assert.equal((await issue(undefined, origin, request + Date.now())).status, 409);
+  assert.equal((await poll(token)).status, 200);
+  assert.equal((await poll("wb_" + "B".repeat(43))).status, 202);
+  assert.equal((await call("/api/submissions", upload(token))).status, 201);
+  assert.equal(JSON.stringify([...entries]).includes(token), false);
 });
