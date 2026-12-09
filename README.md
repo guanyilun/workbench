@@ -48,7 +48,7 @@ To allow anonymous uploads on a public test project, add its ID to the comma-sep
 
 Open a ready task on the board and use **Copy agent prompt**. The prompt names the exact task revision and project commit and describes how to download inputs, run the project's checks locally, and upload text evidence.
 
-The agent can run the downloadable Python CLI with `prepare PROJECT TASK`, `submit submission.json`, and `status PROJECT ID`. Public downloads require no sign-in. When the CLI needs access, it prints a browser approval link. The invited collaborator signs in to Workbench and approves the request. The CLI then caches its project-scoped credential locally for up to two hours. A user with the project's role plus the suffix `-reviewer` can list and read submissions for that project in their signed-in browser using **View submission IDs**.
+The agent can run the downloadable Python CLI with `prepare PROJECT TASK`, `submit submission.json`, and `status PROJECT ID`. Public downloads require no sign-in. When the CLI needs access, it prints a browser approval link. The invited collaborator signs in to Workbench and approves the request. The CLI then caches its project-scoped credential locally for up to two hours. A user with the project's role plus the suffix `-reviewer` can read evidence using **Review project submissions** after signing in.
 
 | Request | Response |
 | --- | --- |
@@ -58,7 +58,17 @@ The agent can run the downloadable Python CLI with `prepare PROJECT TASK`, `subm
 | `GET /api/submissions?id=ID` | Check your receipt using the same project Bearer token. |
 | `GET /api/submissions?project=PROJECT&id=ID` | Read submitted evidence with an authorized reviewer session. Omit `id` to list submission IDs. |
 
-An identical retry by the same contributor returns the existing receipt. The desk stores the evidence for review and never runs uploaded code. A receipt reports that evidence arrived. The following sections describe the planned coordination, evaluation, and acceptance workflows.
+An identical retry by the same contributor returns the existing receipt. The desk stores evidence for review and keeps execution outside the web service.
+
+## Publish a blueprint and hand off work
+
+Assign the role with the suffix `-maintainer` to a Workbench Identity user who can publish blueprints and accept results. In **Review project submissions**, publish `project.json` from a full commit SHA in the registered project repository. Increase the revision of any task whose definition or inputs change. Unchanged task revisions keep their original commit. A task whose status is `Ready` can declare `"requires": [{"task": "upstream-task", "revision": 1}]`; it appears blocked until that exact prerequisite is accepted.
+
+Review the submitted evidence, then choose the exact artifact to release and record what the check established. The artifact becomes available to project readers. Workbench saves its SHA-256 digest and opens eligible downstream tasks in the same update. The CLI downloads and checks the digest of an accepted input during `prepare`. Dependent submissions include the ordered array of accepted result IDs in the `inputs` field.
+
+Use `python3 workbench.py updates PROJECT --after CURSOR` to catch up. Use the returned cursor on the next request and repeat while `hasMore` is true. The underlying endpoint is `GET /api/workflow?project=PROJECT&after=CURSOR`. Publication and acceptance append events in the same conditional storage write as the project state; concurrent updates retry against the latest state. Netlify Blobs hosts the initial per-project state and evidence.
+
+Acceptance in this pilot is a maintainer decision. The sections below describe future automated evaluation and coordination.
 
 ## Live pairing
 

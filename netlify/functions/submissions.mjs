@@ -12,8 +12,7 @@ export const config = {
   },
 };
 
-export default request => serveSubmissions(request, {
-  getUser,
-  store: getStore("workbench-evidence"),
-  env: process.env,
-});
+export default request => {
+  const store = getStore("workbench-evidence");
+  return serveSubmissions(request, { getUser, store, workflowStore: store, env: process.env });
+};

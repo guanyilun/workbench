@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
-import { configuredProjects, githubFile, json } from "./private-projects.mjs";
+import { configuredProjects, githubFile, json, projectRoles } from "./private-projects.mjs";
+import { blueprintView, readWorkflow, recordSubmission, submissionKey } from "./workflow-state.mjs";
 
 const TOKEN_LIFETIME = 2 * 60 * 60 * 1000;
 const APPROVAL_LIFETIME = 10 * 60 * 1000;
@@ -98,7 +99,7 @@ async function readBody(request) {
 
 function submissionFields(body) {
   if (!body || typeof body !== "object") return null;
-  const { project, task, revision, sourceCommit, summary, files } = body;
+  const { project, task, revision, sourceCommit, summary, files, inputs } = body;
   if (
     typeof project !== "string" || typeof task !== "string" ||
     !Number.isSafeInteger(revision) || revision < 1 ||
@@ -116,10 +117,11 @@ function submissionFields(body) {
   }
   const evidence = files.map(({ name, content }) => ({ name, content }))
     .sort((left, right) => left.name.localeCompare(right.name));
-  return { project, task, revision, sourceCommit, summary, files: evidence };
+  if (inputs !== undefined && (!Array.isArray(inputs) || !inputs.every(id => /^[a-f0-9]{64}$/.test(id)))) return null;
+  return { project, task, revision, sourceCommit, summary, files: evidence, ...(inputs?.length ? { inputs } : {}) };
 }
 
-export async function serveSubmissions(request, { getUser, store, env, requestFile }) {
+export async function serveSubmissions(request, { getUser, store, workflowStore, env, requestFile }) {
   if (!["GET", "POST"].includes(request.method)) return json({ error: "Use GET or POST" }, 405);
 
   try {
@@ -136,8 +138,7 @@ export async function serveSubmissions(request, { getUser, store, env, requestFi
     const anonymous = !agent && project?.anonymousSubmissions;
     if (request.method === "GET") {
       const reviewer = !agent && await getUser();
-      const reviewRole = project?.role && project.role + "-reviewer";
-      const canReview = Boolean(reviewRole && reviewer?.roles?.includes(reviewRole));
+      const canReview = Boolean(project && projectRoles(project, reviewer).reviewer);
       const id = query.get("id");
       if (!project || (!canReview && agent?.projectId !== project.id && !(anonymous && id))) {
         return json({ error: "Project access is required" }, 401);
@@ -154,7 +155,10 @@ export async function serveSubmissions(request, { getUser, store, env, requestFi
           !(project.anonymousSubmissions && record.userId === null))) {
         return json({ error: "Submission not found" }, 404);
       }
-      return json(canReview ? record : record.receipt);
+      const state = await readWorkflow(workflowStore, project.id);
+      const accepted = state?.decisions.find(entry => entry.submission === id);
+      const receipt = accepted ? { ...record.receipt, status: "accepted", result: accepted.id } : record.receipt;
+      return json(canReview ? { ...record, receipt } : receipt);
     }
 
     if (!agent && !anonymous) return json({ error: "A collaborator upload token is required" }, 401);
@@ -175,19 +179,35 @@ export async function serveSubmissions(request, { getUser, store, env, requestFi
 
     const userId = agent?.userId ?? null;
     const id = sha256(JSON.stringify([userId ?? ["anonymous", requestKey], submission]));
-    const key = "submissions/" + project.id + "/" + id;
+    const key = submissionKey(project.id, id);
     const existing = await store.get(key, blobJson);
-    if (existing) return json(existing.receipt);
-
-    if (submission.sourceCommit !== project.commit) {
-      return json({ error: "The project revision has changed. Fetch the current manifest." }, 409);
+    if (existing) {
+      if (workflowStore) await recordSubmission(workflowStore, existing.receipt);
+      return json(existing.receipt);
     }
-    const manifest = await (
-      await githubFile(project, "project.json", env.WORKBENCH_GITHUB_TOKEN, requestFile)
-    ).json();
-    const task = manifest.tasks.find(item => item.id === submission.task && item.revision === submission.revision);
+
+    const state = await readWorkflow(workflowStore, project.id);
+    const blueprint = blueprintView(state);
+    let tasks;
+    if (blueprint) {
+      tasks = blueprint.tasks;
+    } else {
+      const manifest = await (
+        await githubFile(project, "project.json", env.WORKBENCH_GITHUB_TOKEN, requestFile)
+      ).json();
+      tasks = manifest.tasks;
+    }
+    const task = tasks.find(item => item.id === submission.task && item.revision === submission.revision);
     if (!task || task.status?.toLowerCase() !== "ready") {
       return json({ error: "This task revision is not open for submissions" }, 409);
+    }
+    const sourceCommit = task.sourceCommit ?? project.commit;
+    if (submission.sourceCommit !== sourceCommit) {
+      return json({ error: "The task source has changed. Fetch the current task." }, 409);
+    }
+    const inputs = task.inputs?.map(item => item.id) ?? [];
+    if (JSON.stringify(submission.inputs ?? []) !== JSON.stringify(inputs)) {
+      return json({ error: "Supply the accepted input IDs listed in the published task." }, 409);
     }
 
     const receipt = {
@@ -195,20 +215,20 @@ export async function serveSubmissions(request, { getUser, store, env, requestFi
       project: project.id,
       task: task.id,
       revision: task.revision,
-      sourceCommit: project.commit,
+      sourceCommit,
       status: "received",
       submittedAt: new Date().toISOString(),
     };
+    if (inputs.length) receipt.inputs = inputs;
     const { modified } = await store.setJSON(key, {
       userId,
       receipt,
       summary: submission.summary,
       files: submission.files,
     }, { onlyIfNew: true });
-    if (modified) return json(receipt, 201);
-
-    const saved = await store.get(key, blobJson);
-    return json(saved.receipt);
+    const saved = modified ? receipt : (await store.get(key, blobJson)).receipt;
+    if (workflowStore) await recordSubmission(workflowStore, saved);
+    return json(saved, modified ? 201 : 200);
   } catch {
     return json({ error: "Submissions are currently unavailable" }, 503);
   }

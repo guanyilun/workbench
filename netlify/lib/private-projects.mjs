@@ -1,3 +1,5 @@
+import { acceptedArtifactUrl, blueprintView, readWorkflow } from "./workflow-state.mjs";
+
 const FUNCTION_URL = "/api/projects";
 
 function response(body, status = 200, headers = {}) {
@@ -16,10 +18,21 @@ export function json(body, status = 200) {
   return response(JSON.stringify(body), status, { "Content-Type": "application/json" });
 }
 
-function projectUrl(id, artifact) {
+function projectUrl(id, artifact, commit) {
   const params = new URLSearchParams({ project: id });
   if (artifact) params.set("artifact", artifact);
+  if (commit) params.set("commit", commit);
   return FUNCTION_URL + "?" + params;
+}
+
+export function projectRoles(project, user) {
+  const has = role => Boolean(project.role && user?.roles?.includes(role));
+  const maintainer = has(project.role + "-maintainer");
+  return {
+    contributor: has(project.role),
+    reviewer: maintainer || has(project.role + "-reviewer"),
+    maintainer,
+  };
 }
 
 export function configuredProjects(value, anonymousProjects = "") {
@@ -67,7 +80,7 @@ export async function githubFile(project, file, token, requestFile = fetch) {
   return result;
 }
 
-export async function serveProjects(request, { getUser, getAgent, env, requestFile = fetch }) {
+export async function serveProjects(request, { getUser, getAgent, env, store, requestFile = fetch }) {
   if (request.method !== "GET") return json({ error: "Method not allowed" }, 405);
 
   try {
@@ -83,15 +96,14 @@ export async function serveProjects(request, { getUser, getAgent, env, requestFi
       const user = !agent && await getUser();
       return json({
         signedIn: Boolean(user),
-        projects: projects
-          .filter(project => project.public || agent?.projectId === project.id ||
-            user?.roles?.includes(project.role) || user?.roles?.includes(project.role + "-reviewer"))
-          .map(project => ({
-            name: project.name,
-            manifest: projectUrl(project.id),
-            canUpload: Boolean(project.role && user?.roles?.includes(project.role)),
-            canReview: Boolean(project.role && user?.roles?.includes(project.role + "-reviewer")),
-          })),
+        projects: projects.flatMap(project => {
+          const roles = projectRoles(project, user);
+          if (!project.public && agent?.projectId !== project.id && !roles.contributor && !roles.reviewer) return [];
+          return [{
+            name: project.name, manifest: projectUrl(project.id), canUpload: roles.contributor,
+            canReview: roles.reviewer, canMaintain: roles.maintainer,
+          }];
+        }),
       });
     }
 
@@ -100,7 +112,7 @@ export async function serveProjects(request, { getUser, getAgent, env, requestFi
       const user = !agent && await getUser();
       if (agent) return json({ error: "Not found" }, 404);
       if (!user) return json({ error: "Sign in to view this project" }, 401);
-      if (!project || (!user.roles?.includes(project.role) && !user.roles?.includes(project.role + "-reviewer"))) {
+      if (!project || !Object.values(projectRoles(project, user)).some(Boolean)) {
         return json({ error: "Not found" }, 404);
       }
     }
@@ -108,22 +120,42 @@ export async function serveProjects(request, { getUser, getAgent, env, requestFi
       return json({ error: "Not found" }, 404);
     }
 
-    const result = await githubFile(project, artifact || "project.json", env.WORKBENCH_GITHUB_TOKEN, requestFile);
+    const state = await readWorkflow(store, project.id);
+    const blueprint = blueprintView(state);
     if (artifact) {
+      const commit = searchParams.get("commit") ?? project.commit;
+      const published = state?.blueprints.some(item => item.tasks.some(task =>
+        task.sourceCommit === commit && task.links.some(link => link.href === artifact)));
+      if (commit !== project.commit && !published) return json({ error: "Not found" }, 404);
+      const result = await githubFile({ ...project, commit }, artifact, env.WORKBENCH_GITHUB_TOKEN, requestFile);
       return response(result.body, 200, {
         "Content-Type": "application/octet-stream",
         "Content-Disposition": `attachment; filename="${artifact}"`,
       });
     }
 
-    const manifest = await result.json();
+    const manifest = blueprint ? {
+      description: blueprint.description,
+      blueprintVersion: blueprint.version,
+      tasks: blueprint.tasks.map(({ specDigest, inputs, accepted, ...task }) => ({
+        ...task,
+        inputs: inputs.map(item => ({
+          result: item.id, name: item.artifact, sha256: item.sha256,
+          href: acceptedArtifactUrl(project.id, item.id),
+        })),
+        accepted: accepted ? {
+          result: accepted.id, name: accepted.artifact, sha256: accepted.sha256,
+          conclusion: accepted.conclusion, href: acceptedArtifactUrl(project.id, accepted.id),
+        } : null,
+      })),
+    } : await (await githubFile(project, "project.json", env.WORKBENCH_GITHUB_TOKEN, requestFile)).json();
     manifest.projectId = project.id;
-    manifest.sourceCommit = project.commit;
+    manifest.sourceCommit = blueprint?.commit ?? project.commit;
     manifest.anonymousSubmissions = Boolean(project.anonymousSubmissions);
     for (const task of manifest.tasks) {
       task.links = (task.links ?? [])
         .filter(link => project.artifacts.includes(link.href))
-        .map(link => ({ label: link.label, href: projectUrl(project.id, link.href) }));
+        .map(link => ({ label: link.label, href: projectUrl(project.id, link.href, task.sourceCommit) }));
     }
     return json(manifest);
   } catch {

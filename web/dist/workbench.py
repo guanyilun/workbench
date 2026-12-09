@@ -198,7 +198,17 @@ def prepare(origin, project, task_id, directory):
     if task is None:
         raise WorkbenchError("Task not found in this project.")
     directory.mkdir(parents=True, exist_ok=True)
-    record = {"project": data["projectId"], "sourceCommit": data["sourceCommit"], "task": task}
+    record = {"project": data["projectId"], "sourceCommit": task.get("sourceCommit", data["sourceCommit"]), "task": task}
+    for item in task.get("inputs", []):
+        name = item["name"]
+        if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}", name) or not re.fullmatch(r"[a-f0-9]{64}", item["result"]):
+            raise WorkbenchError("An accepted input has an invalid filename.")
+        content = api(origin, item["href"], token=token, raw=True)
+        if hashlib.sha256(content).hexdigest() != item["sha256"]:
+            raise WorkbenchError("An accepted input failed its digest check.")
+        input_dir = directory / "inputs" / item["result"]
+        input_dir.mkdir(parents=True, exist_ok=True)
+        save_download(input_dir / name, content)
     save_download(directory / "task.json", (json.dumps(record, indent=2) + "\n").encode())
     for link in task.get("links", []):
         href = link["href"]
@@ -324,6 +334,9 @@ def main():
     parser.add_argument("--origin", default=DEFAULT_ORIGIN, help="Workbench HTTPS origin")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("projects")
+    updates = commands.add_parser("updates", help="Read a project's activity since a cursor")
+    updates.add_argument("project")
+    updates.add_argument("--after", type=int, default=0)
     auth = commands.add_parser("auth")
     auth.add_argument("project")
     fetch = commands.add_parser("prepare")
@@ -359,6 +372,12 @@ def main():
         return
     if args.command == "projects":
         result = api(origin, "/api/projects")
+    elif args.command == "updates":
+        path = "/api/workflow?" + urlencode({"project": args.project, "after": args.after})
+        try:
+            result = api(origin, path)
+        except AccessError:
+            result = api(origin, path, token=authorize(origin, args.project))
     elif args.command == "auth":
         authorize(origin, args.project)
         result = {"authorized": True, "project": args.project}

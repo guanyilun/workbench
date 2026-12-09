@@ -10,5 +10,6 @@ export const config = {
 
 export default request => serveRTC(request, {
   store: getStore("workbench-rtc"),
+  workflowStore: getStore("workbench-evidence"),
   env: process.env,
 });

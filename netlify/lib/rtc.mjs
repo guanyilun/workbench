@@ -1,5 +1,6 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { configuredProjects, githubFile, json } from "./private-projects.mjs";
+import { blueprintView, readWorkflow } from "./workflow-state.mjs";
 
 const ROOM_LIFETIME = 15 * 60 * 1000;
 const MAX_SIGNAL = 24 * 1024;
@@ -39,7 +40,7 @@ async function readSignal(request, type) {
   return null;
 }
 
-export async function serveRTC(request, { store, env, requestFile, now = Date.now }) {
+export async function serveRTC(request, { store, workflowStore, env, requestFile, now = Date.now }) {
   const { searchParams } = new URL(request.url);
   try {
     if (request.method === "POST") {
@@ -47,7 +48,7 @@ export async function serveRTC(request, { store, env, requestFile, now = Date.no
         .find(entry => entry.id === searchParams.get("project") && entry.public && entry.anonymousSubmissions);
       if (!project) return json({ error: "Live pairing is unavailable for this project" }, 404);
 
-      const manifest = await (
+      const manifest = blueprintView(await readWorkflow(workflowStore, project.id)) ?? await (
         await githubFile(project, "project.json", env.WORKBENCH_GITHUB_TOKEN, requestFile)
       ).json();
       const task = manifest.tasks.find(entry => entry.id === searchParams.get("task") && entry.status === "Ready");
@@ -58,7 +59,7 @@ export async function serveRTC(request, { store, env, requestFile, now = Date.no
       const guestToken = randomBytes(32).toString("base64url");
       const expiresAt = now() + ROOM_LIFETIME;
       const context = {
-        project: project.id, task: task.id, revision: task.revision, sourceCommit: project.commit,
+        project: project.id, task: task.id, revision: task.revision, sourceCommit: task.sourceCommit ?? project.commit,
       };
       await store.setJSON(id, {
         hostDigest: digest(hostToken), guestDigest: digest(guestToken), expiresAt, context,

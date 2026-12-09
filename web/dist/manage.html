@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Project review · Scientific Workbench</title>
+  <link rel="stylesheet" href="./style.css">
+  <script src="./manage.js" type="module"></script>
+</head>
+<body>
+  <header class="site-header"><div class="container header-inner">
+    <a class="brand" href="./">Scientific Workbench</a>
+  </div></header>
+  <main class="container">
+    <header class="page-header"><h1 id="project-title">Project review</h1></header>
+    <p id="review-status" role="status">Loading project…</p>
+    <section id="project-review" class="panel" hidden>
+      <p id="blueprint-current"></p>
+      <form id="publish" hidden>
+        <label>Blueprint Git commit <input name="commit" required pattern="[a-f0-9]{40}" spellcheck="false"></label>
+        <button type="submit">Publish blueprint</button>
+      </form>
+      <h2>Submissions</h2>
+      <label>Submission <select id="submission-select"></select></label>
+      <p id="submission-summary"></p>
+      <div id="submission-files"></div>
+      <form id="accept" hidden>
+        <label>Artifact to release <select name="artifact" required></select></label>
+        <label>What did the verification establish?
+          <textarea name="conclusion" maxlength="1000" rows="3" required></textarea>
+        </label>
+        <button type="submit">Accept and release artifact</button>
+      </form>
+    </section>
+  </main>
+</body>
+</html>

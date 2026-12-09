@@ -41,14 +41,18 @@ function agentInstructions(project, task, manifestUrl) {
   prompt.rows = 10;
   prompt.setAttribute("aria-label", "Agent prompt");
   const cliUrl = new URL("/workbench.py", location.origin);
+  const commit = task.sourceCommit ?? project.sourceCommit;
   prompt.value = [
     "Work on a Scientific Workbench research task.",
     `Download the Workbench CLI from ${cliUrl} and run python3 workbench.py prepare ${project.projectId} ${task.id} --directory workbench-task. If it prints an approval link, show me the link and wait for approval.`,
-    `Open task.json in that directory. Confirm task "${task.id}" revision ${task.revision} and sourceCommit ${project.sourceCommit}. The project manifest is at ${manifestUrl}.`,
+    `Open task.json in that directory. Confirm task "${task.id}" revision ${task.revision} and sourceCommit ${commit}. The project manifest is at ${manifestUrl}.`,
     "Read the question, inputs, submission format, and acceptance criterion. Then work and run the bundle's checks locally.",
     "Prepare a short report with the commands you ran, measured results, and any failures. Include the proposed solution and evidence as text files.",
     'Write submission.json with project, task, revision, sourceCommit, summary, and files. Each file is an object with name and content strings. Keep the request under 256 KiB.',
-    `Set project to "${project.projectId}", task to "${task.id}", revision to ${task.revision}, and sourceCommit to "${project.sourceCommit}".`,
+    `Set project to "${project.projectId}", task to "${task.id}", revision to ${task.revision}, and sourceCommit to "${commit}".`,
+    ...(task.inputs?.length ? [
+      "Read the accepted artifacts in the inputs directory. In submission.json, include an inputs array containing the result IDs from task.json in the same order.",
+    ] : []),
     project.anonymousSubmissions
       ? "Run python3 workbench.py submit submission.json. This test accepts submissions without signing in."
       : "Run python3 workbench.py submit submission.json. If it prints an approval link, tell me to open it. The CLI uploads automatically after approval.",
@@ -99,6 +103,18 @@ function showTask(task, project, manifestUrl, entry) {
     sections,
     links
   );
+  if (task.accepted) {
+    const accepted = element("a", "Download accepted artifact");
+    accepted.href = webUrl(task.accepted.href, manifestUrl);
+    detail.append(element("p", task.accepted.conclusion), accepted);
+  }
+  for (const input of task.inputs ?? []) {
+    const accepted = element("a", "Download prerequisite · " + input.name);
+    accepted.href = webUrl(input.href, manifestUrl);
+    const line = element("p");
+    line.append(accepted);
+    detail.append(line);
+  }
   if (project.projectId && project.sourceCommit && task.status.toLowerCase() === "ready") {
     detail.append(agentInstructions(project, task, manifestUrl));
     if (project.anonymousSubmissions) {
@@ -109,8 +125,8 @@ function showTask(task, project, manifestUrl, entry) {
     }
   }
   if (entry.canReview) {
-    const review = element("a", "View submission IDs");
-    review.href = "/api/submissions?" + new URLSearchParams({ project: project.projectId });
+    const review = element("a", "Review project submissions");
+    review.href = "/manage.html?" + new URLSearchParams({ project: project.projectId });
     detail.append(review);
   }
 }

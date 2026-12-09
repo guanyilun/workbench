@@ -87,3 +87,9 @@ button.task-link[aria-pressed="true"] { background: var(--accent-pale); border-c
 #join-link, #message { width: min(100%, 40rem); padding: .45rem; font: inherit; }
 #invitation, #send { margin-top: 1rem; }
 #messages { padding-left: 1.4rem; overflow-wrap: anywhere; }
+
+#project-review form { display: grid; gap: .6rem; margin: 1rem 0; max-width: 44rem; }
+#project-review label { display: grid; gap: .2rem; margin: .4rem 0; }
+#project-review input, #project-review select, #project-review textarea, #project-review button { font: inherit; padding: .4rem; }
+#project-review button { justify-self: start; }
+#submission-files pre { white-space: pre-wrap; overflow-wrap: anywhere; }
