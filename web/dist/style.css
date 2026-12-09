@@ -81,3 +81,5 @@ button.task-link[aria-pressed="true"] { background: var(--accent-pale); border-c
 #sign-in label { display: grid; gap: .2rem; }
 #sign-in input, #sign-in button, #sign-out { font: inherit; padding: .35rem .5rem; }
 #session-status:empty { display: none; }
+.agent-instructions textarea { box-sizing: border-box; display: block; width: 100%; margin: .7rem 0; padding: .5rem; font: inherit; }
+.agent-instructions button { margin: .25rem .65rem .25rem 0; font: inherit; cursor: pointer; }

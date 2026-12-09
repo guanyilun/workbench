@@ -1,4 +1,4 @@
-const FUNCTION_URL = "/.netlify/functions/projects";
+const FUNCTION_URL = "/api/projects";
 
 function response(body, status = 200, headers = {}) {
   return new Response(body, {
@@ -12,7 +12,7 @@ function response(body, status = 200, headers = {}) {
   });
 }
 
-function json(body, status = 200) {
+export function json(body, status = 200) {
   return response(JSON.stringify(body), status, { "Content-Type": "application/json" });
 }
 
@@ -22,7 +22,7 @@ function projectUrl(id, artifact) {
   return FUNCTION_URL + "?" + params;
 }
 
-function configuredProjects(value) {
+export function configuredProjects(value) {
   const projects = JSON.parse(value ?? "[]");
   const ids = new Set();
   for (const project of projects) {
@@ -44,7 +44,7 @@ function configuredProjects(value) {
   return projects;
 }
 
-async function githubFile(project, file, token, requestFile) {
+export async function githubFile(project, file, token, requestFile = fetch) {
   if (!token) throw new Error("Missing repository credential");
   const repository = project.repository.split("/").map(encodeURIComponent).join("/");
   const url = new URL(`https://api.github.com/repos/${repository}/contents/${encodeURIComponent(file)}`);
@@ -61,7 +61,7 @@ async function githubFile(project, file, token, requestFile) {
   return result;
 }
 
-export async function serveProjects(request, { getUser, env, requestFile = fetch }) {
+export async function serveProjects(request, { getUser, getAgent, env, requestFile = fetch }) {
   if (request.method !== "GET") return json({ error: "Method not allowed" }, 405);
 
   try {
@@ -69,22 +69,34 @@ export async function serveProjects(request, { getUser, env, requestFile = fetch
     const id = searchParams.get("project");
     const artifact = searchParams.get("artifact");
     const projects = configuredProjects(env.WORKBENCH_PRIVATE_PROJECTS);
+    const authorization = request.headers.get("authorization");
+    const agent = authorization && await getAgent(authorization);
+    if (authorization && !agent) return json({ error: "Upload token is invalid or expired" }, 401);
 
     if (!id) {
-      const user = await getUser();
+      const user = !agent && await getUser();
       return json({
         signedIn: Boolean(user),
         projects: projects
-          .filter(project => project.public || user?.roles?.includes(project.role))
-          .map(project => ({ name: project.name, manifest: projectUrl(project.id) })),
+          .filter(project => project.public || agent?.projectId === project.id ||
+            user?.roles?.includes(project.role) || user?.roles?.includes(project.role + "-reviewer"))
+          .map(project => ({
+            name: project.name,
+            manifest: projectUrl(project.id),
+            canUpload: Boolean(project.role && user?.roles?.includes(project.role)),
+            canReview: Boolean(project.role && user?.roles?.includes(project.role + "-reviewer")),
+          })),
       });
     }
 
     const project = projects.find(project => project.id === id);
-    if (!project?.public) {
-      const user = await getUser();
+    if (!project?.public && (!project || agent?.projectId !== project.id)) {
+      const user = !agent && await getUser();
+      if (agent) return json({ error: "Not found" }, 404);
       if (!user) return json({ error: "Sign in to view this project" }, 401);
-      if (!project || !user.roles?.includes(project.role)) return json({ error: "Not found" }, 404);
+      if (!project || (!user.roles?.includes(project.role) && !user.roles?.includes(project.role + "-reviewer"))) {
+        return json({ error: "Not found" }, 404);
+      }
     }
     if (!project || (artifact && !project.artifacts.includes(artifact))) {
       return json({ error: "Not found" }, 404);
@@ -99,6 +111,8 @@ export async function serveProjects(request, { getUser, env, requestFile = fetch
     }
 
     const manifest = await result.json();
+    manifest.projectId = project.id;
+    manifest.sourceCommit = project.commit;
     for (const task of manifest.tasks) {
       task.links = (task.links ?? [])
         .filter(link => project.artifacts.includes(link.href))

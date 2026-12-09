@@ -16,8 +16,6 @@ Add an entry to `web/dist/projects.json`. Each entry has a display `name` and a 
 
 A project manifest contains an optional `description` and a `tasks` array. Each task has an `id`, `title`, `revision`, `status`, and `question`. Optional `sections` contain `title` and `text` fields. Optional `links` contain `label` and `href` fields for bundles, evidence, or source. Relative links resolve against the manifest URL.
 
-The following sections describe the planned collaboration service. Submissions, review, and evaluation are pending.
-
 ## Serve a private project on Netlify
 
 Enable Netlify Identity and set registration to **Invite only** before inviting users. Assign the project's role to each collaborator in Netlify Identity. The board shows private projects only to signed-in users with the matching role.
@@ -43,6 +41,22 @@ Set these environment variables for production Functions in Netlify:
 The function reads `project.json` and the approved artifacts at that commit from GitHub. The browser gets same-origin download links, and each download checks the user's role again. Redeploy after changing the configuration.
 
 For a public read-only demo from a private repository, set `"public": true` on that registration. Anyone can then read its manifest and download the listed artifacts. Registrations without this flag require the project's collaborator role.
+
+## Contribute with an agent
+
+Open a ready task on the board and use **Copy agent prompt**. The prompt names the exact task revision and project commit and describes how to download inputs, run the project's checks locally, and upload text evidence.
+
+Invited collaborators sign in and use **Get an upload token**. The token is scoped to one project and expires after two hours. Set it as `WORKBENCH_TOKEN` in the agent's environment. A user with the project's role plus the suffix `-reviewer` can list and read submissions for that project in their signed-in browser using **View submission IDs**.
+
+| Request | Response |
+| --- | --- |
+| `GET /api/projects` | Projects the caller may read and links to their manifests. |
+| `GET /api/projects?project=PROJECT` | Task definitions, source commit, and links to allowed artifacts. Send the Bearer token for a private project. |
+| `POST /api/submissions` | Submit JSON fields `project`, `task`, `revision`, `sourceCommit`, `summary`, and `files` using the project Bearer token. Each item in `files` has a `name` and `content` string. The total request limit is 256 KiB. |
+| `GET /api/submissions?id=ID` | Check your receipt using the same project Bearer token. |
+| `GET /api/submissions?project=PROJECT&id=ID` | Read submitted evidence with an authorized reviewer session. Omit `id` to list submission IDs. |
+
+An identical retry by the same contributor returns the existing receipt. The desk stores the evidence for review and never runs uploaded code. A receipt reports that evidence arrived. The following sections describe the planned coordination, evaluation, and acceptance workflows.
 
 ## Proposed online research desk
 

@@ -9,7 +9,7 @@ const signIn = document.querySelector("#sign-in");
 const collaboratorAccess = document.querySelector("#collaborator-access");
 const signOut = document.querySelector("#sign-out");
 const sessionStatus = document.querySelector("#session-status");
-const projectsApi = "/.netlify/functions/projects";
+const projectsApi = "/api/projects";
 const sessionApi = "/.netlify/functions/session";
 
 function element(tag, text, className) {
@@ -33,7 +33,82 @@ async function readJson(url, signal) {
   return response.json();
 }
 
-function showTask(task, manifestUrl) {
+function agentInstructions(project, task, manifestUrl, entry) {
+  const instructions = element("details", undefined, "agent-instructions");
+  instructions.append(element("summary", "Work on this task with an agent"));
+  const prompt = element("textarea");
+  prompt.readOnly = true;
+  prompt.rows = 10;
+  prompt.setAttribute("aria-label", "Agent prompt");
+  const uploadUrl = new URL("/api/submissions", location.origin);
+  prompt.value = [
+    "Work on a Scientific Workbench research task.",
+    `Fetch the JSON project manifest at ${manifestUrl}. Select task "${task.id}" revision ${task.revision} and confirm sourceCommit is ${project.sourceCommit}.`,
+    "Read the task question, inputs, submission format, and acceptance criterion. Resolve task links relative to the manifest URL and download the task bundle. If project requests require sign-in, use the upload token as a Bearer token on those Workbench API requests too. Send the token only to this Workbench origin. Work and run the supplied local checks in your own environment.",
+    "Prepare a short report with the commands you ran, measured results, and any failures. Include the proposed solution and evidence as text files. Ask me to review the evidence before uploading.",
+    `After I approve, POST JSON to ${uploadUrl} with Authorization: Bearer followed by the value of the WORKBENCH_TOKEN environment variable. If it is missing, give me the submission JSON and ask for a token. Keep the token out of prompts, files, and logs.`,
+    'Use the fields project, task, revision, sourceCommit, summary, and files. Each file is an object with name and content strings. Send Content-Type: application/json. The complete request may be up to 256 KiB.',
+    `Set project to "${project.projectId}", task to "${task.id}", revision to ${task.revision}, and sourceCommit to "${project.sourceCommit}".`,
+    `Report the returned ID. Use GET ${uploadUrl}?id=<id> with the same authorization to check the receipt. A received submission is awaiting review.`,
+  ].join("\n\n");
+  const feedback = element("p");
+  feedback.setAttribute("role", "status");
+  const copy = element("button", "Copy agent prompt", "button");
+  copy.type = "button";
+  copy.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(prompt.value);
+      feedback.textContent = "Prompt copied.";
+    } catch {
+      prompt.select();
+      feedback.textContent = "Use your keyboard shortcut to copy the selected prompt.";
+    }
+  });
+  instructions.append(prompt, copy);
+
+  if (entry.canUpload) {
+    const create = element("button", "Get an upload token");
+    create.type = "button";
+    create.addEventListener("click", async () => {
+      create.disabled = true;
+      try {
+        const query = new URLSearchParams({ project: project.projectId });
+        const response = await fetch("/api/agent-token?" + query, { method: "POST" });
+        if (!response.ok) throw new Error("Token request failed");
+        const { token } = await response.json();
+        const value = element("input");
+        value.type = "password";
+        value.readOnly = true;
+        value.value = token;
+        value.setAttribute("aria-label", "Upload token");
+        const copyToken = element("button", "Copy token");
+        copyToken.type = "button";
+        copyToken.addEventListener("click", async () => {
+          try {
+            await navigator.clipboard.writeText(token);
+            feedback.textContent = "Token copied. Set WORKBENCH_TOKEN in your agent's environment.";
+          } catch {
+            value.type = "text";
+            value.select();
+            feedback.textContent = "Copy the selected token and set WORKBENCH_TOKEN in your agent's environment.";
+          }
+        });
+        create.replaceWith(value, copyToken);
+        feedback.textContent = "Token ready. It expires in two hours.";
+      } catch {
+        create.disabled = false;
+        feedback.textContent = "Could not create a token. Check your collaborator access and try again.";
+      }
+    });
+    instructions.append(create);
+  } else {
+    instructions.append(element("p", "Invited collaborators can sign in to get an upload token."));
+  }
+  instructions.append(feedback);
+  return instructions;
+}
+
+function showTask(task, project, manifestUrl, entry) {
   const sections = element("div", undefined, "sections");
   for (const { title, text } of task.sections ?? []) {
     const section = element("section");
@@ -55,9 +130,17 @@ function showTask(task, manifestUrl) {
     sections,
     links
   );
+  if (project.projectId && project.sourceCommit && task.status.toLowerCase() === "ready") {
+    detail.append(agentInstructions(project, task, manifestUrl, entry));
+  }
+  if (entry.canReview) {
+    const review = element("a", "View submission IDs");
+    review.href = "/api/submissions?" + new URLSearchParams({ project: project.projectId });
+    detail.append(review);
+  }
 }
 
-function showProject(project, manifestUrl) {
+function showProject(project, manifestUrl, entry) {
   tasks.replaceChildren();
   detail.replaceChildren(element("p", "This project has no published tasks."));
   const taskButtons = [];
@@ -74,7 +157,7 @@ function showProject(project, manifestUrl) {
     for (const item of taskButtons) {
       item.setAttribute("aria-pressed", String(item === button));
     }
-    showTask(task, manifestUrl);
+    showTask(task, project, manifestUrl, entry);
   }
 
   if (taskButtons.length) selectTask(project.tasks[0], taskButtons[0]);
@@ -91,7 +174,7 @@ async function loadProject(entry, signal) {
   try {
     const manifestUrl = webUrl(entry.manifest, registryUrl);
     const project = await readJson(manifestUrl, signal);
-    if (!signal.aborted) showProject(project, manifestUrl);
+    if (!signal.aborted) showProject(project, manifestUrl, entry);
   } catch {
     if (!signal.aborted) {
       loadStatus.textContent = "This project could not load. Reload to check whether your session expired.";
