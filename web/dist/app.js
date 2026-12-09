@@ -6,6 +6,7 @@ const detail = document.querySelector("#detail");
 const workspace = document.querySelector(".workspace");
 const loadStatus = document.querySelector(".load-status");
 const signIn = document.querySelector("#sign-in");
+const collaboratorAccess = document.querySelector("#collaborator-access");
 const signOut = document.querySelector("#sign-out");
 const sessionStatus = document.querySelector("#session-status");
 const projectsApi = "/.netlify/functions/projects";
@@ -119,6 +120,7 @@ async function privateProjects() {
   const token = new URLSearchParams(location.hash.slice(1)).get("invite_token");
   if (token) {
     history.replaceState(null, "", location.pathname + location.search);
+    collaboratorAccess.open = true;
     document.querySelector("#sign-in-title").textContent = "Accept invite";
     document.querySelector("#email-label").hidden = true;
     signIn.elements.email.required = false;
@@ -128,7 +130,7 @@ async function privateProjects() {
 
   const session = await readJson(projectsApi).catch(() => null);
   if (!session && !token) return [];
-  signIn.hidden = Boolean(session?.signedIn && !token);
+  collaboratorAccess.hidden = Boolean(session?.signedIn && !token);
   signOut.hidden = !session?.signedIn;
   signIn.addEventListener("submit", event => {
     event.preventDefault();

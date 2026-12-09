@@ -30,7 +30,8 @@ function configuredProjects(value) {
       !/^[a-z0-9-]+$/.test(project.id ?? "") ||
       ids.has(project.id) ||
       !project.name ||
-      !project.role ||
+      (project.public !== undefined && typeof project.public !== "boolean") ||
+      (!project.public && !project.role) ||
       !/^[\w.-]+\/[\w.-]+$/.test(project.repository ?? "") ||
       !/^[a-f0-9]{40}$/i.test(project.commit ?? "") ||
       !Array.isArray(project.artifacts) ||
@@ -64,27 +65,27 @@ export async function serveProjects(request, { getUser, env, requestFile = fetch
   if (request.method !== "GET") return json({ error: "Method not allowed" }, 405);
 
   try {
-    const user = await getUser();
     const { searchParams } = new URL(request.url);
     const id = searchParams.get("project");
     const artifact = searchParams.get("artifact");
-    if (!user && id) return json({ error: "Sign in to view this project" }, 401);
-    if (!user) return json({ signedIn: false, projects: [] });
-
-    const projects = configuredProjects(env.WORKBENCH_PRIVATE_PROJECTS)
-      .filter(project => user.roles?.includes(project.role));
+    const projects = configuredProjects(env.WORKBENCH_PRIVATE_PROJECTS);
 
     if (!id) {
+      const user = await getUser();
       return json({
-        signedIn: true,
-        projects: projects.map(project => ({
-          name: project.name,
-          manifest: projectUrl(project.id),
-        })),
+        signedIn: Boolean(user),
+        projects: projects
+          .filter(project => project.public || user?.roles?.includes(project.role))
+          .map(project => ({ name: project.name, manifest: projectUrl(project.id) })),
       });
     }
 
     const project = projects.find(project => project.id === id);
+    if (!project?.public) {
+      const user = await getUser();
+      if (!user) return json({ error: "Sign in to view this project" }, 401);
+      if (!project || !user.roles?.includes(project.role)) return json({ error: "Not found" }, 404);
+    }
     if (!project || (artifact && !project.artifacts.includes(artifact))) {
       return json({ error: "Not found" }, 404);
     }
@@ -105,6 +106,6 @@ export async function serveProjects(request, { getUser, env, requestFile = fetch
     }
     return json(manifest);
   } catch {
-    return json({ error: "Private projects are currently unavailable" }, 503);
+    return json({ error: "Configured projects are currently unavailable" }, 503);
   }
 }

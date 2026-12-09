@@ -77,7 +77,7 @@ button.task-link[aria-pressed="true"] { background: var(--accent-pale); border-c
 
 #sign-out { align-self: center; }
 #sign-in { display: flex; flex-wrap: wrap; gap: .8rem; align-items: end; margin-bottom: 1.2rem; }
-#sign-in h2 { width: 100%; font-size: 1.15rem; }
+#sign-in { margin-top: .8rem; }
 #sign-in label { display: grid; gap: .2rem; }
 #sign-in input, #sign-in button, #sign-out { font: inherit; padding: .35rem .5rem; }
 #session-status:empty { display: none; }

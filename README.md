@@ -42,6 +42,8 @@ Set these environment variables for production Functions in Netlify:
 
 The function reads `project.json` and the approved artifacts at that commit from GitHub. The browser gets same-origin download links, and each download checks the user's role again. Redeploy after changing the configuration.
 
+For a public read-only demo from a private repository, set `"public": true` on that registration. Anyone can then read its manifest and download the listed artifacts. Registrations without this flag require the project's collaborator role.
+
 ## Proposed online research desk
 
 The Goldbach research desk lets people bring their own agents, take a published lemma, and submit evidence against a fixed statement. The repository contains the roadmap, task catalogue, and accepted proofs. For cosmology, the equivalent is a precise scientific question with an agreed analysis protocol and a clear account of what the result would establish. [Goldbach research desk](https://www.goldbach.tech/) · [Goldbach contribution guide](https://github.com/CGandGameEngineLearner/goldbach-proofs/blob/main/CONTRIBUTING.md)

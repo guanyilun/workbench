@@ -23,13 +23,6 @@
       </label>
       <p id="project-description"></p>
     </header>
-    <form id="sign-in" hidden>
-      <h2 id="sign-in-title">Collaborator sign-in</h2>
-      <label id="email-label">Email <input name="email" type="email" autocomplete="username" required></label>
-      <label>Password <input name="password" type="password" autocomplete="current-password" required></label>
-      <button type="submit">Sign in</button>
-    </form>
-    <p id="session-status" role="status"></p>
     <p class="load-status" role="status">Loading projects…</p>
     <div class="workspace" hidden>
       <aside class="task-list" aria-labelledby="list-heading">
@@ -38,6 +31,15 @@
       </aside>
       <section class="panel" id="detail" aria-label="Task details" tabindex="-1"></section>
     </div>
+    <details id="collaborator-access" hidden>
+      <summary id="sign-in-title">Collaborator sign-in</summary>
+      <form id="sign-in">
+        <label id="email-label">Email <input name="email" type="email" autocomplete="username" required></label>
+        <label>Password <input name="password" type="password" autocomplete="current-password" required></label>
+        <button type="submit">Sign in</button>
+      </form>
+    </details>
+    <p id="session-status" role="status"></p>
     <noscript><p>Enable JavaScript to browse projects and tasks.</p></noscript>
   </main>
 </body>
