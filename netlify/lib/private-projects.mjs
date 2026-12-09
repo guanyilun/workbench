@@ -31,6 +31,8 @@ export function configuredProjects(value) {
       ids.has(project.id) ||
       !project.name ||
       (project.public !== undefined && typeof project.public !== "boolean") ||
+      (project.anonymousSubmissions !== undefined && typeof project.anonymousSubmissions !== "boolean") ||
+      (project.anonymousSubmissions && !project.public) ||
       (!project.public && !project.role) ||
       !/^[\w.-]+\/[\w.-]+$/.test(project.repository ?? "") ||
       !/^[a-f0-9]{40}$/i.test(project.commit ?? "") ||
@@ -113,6 +115,7 @@ export async function serveProjects(request, { getUser, getAgent, env, requestFi
     const manifest = await result.json();
     manifest.projectId = project.id;
     manifest.sourceCommit = project.commit;
+    manifest.anonymousSubmissions = Boolean(project.anonymousSubmissions);
     for (const task of manifest.tasks) {
       task.links = (task.links ?? [])
         .filter(link => project.artifacts.includes(link.href))

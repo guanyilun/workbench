@@ -49,7 +49,9 @@ function agentInstructions(project, task, manifestUrl) {
     "Prepare a short report with the commands you ran, measured results, and any failures. Include the proposed solution and evidence as text files.",
     'Write submission.json with project, task, revision, sourceCommit, summary, and files. Each file is an object with name and content strings. Keep the request under 256 KiB.',
     `Set project to "${project.projectId}", task to "${task.id}", revision to ${task.revision}, and sourceCommit to "${project.sourceCommit}".`,
-    "Run python3 workbench.py submit submission.json. If it prints an approval link, tell me to open it. The CLI uploads automatically after approval.",
+    project.anonymousSubmissions
+      ? "Run python3 workbench.py submit submission.json. This test accepts submissions without signing in."
+      : "Run python3 workbench.py submit submission.json. If it prints an approval link, tell me to open it. The CLI uploads automatically after approval.",
     `Report the returned ID. Check the receipt with python3 workbench.py status ${project.projectId} <id>. A received submission is awaiting review.`,
   ].join("\n\n");
   const feedback = element("p");

@@ -3,6 +3,7 @@
 
 import argparse
 import hashlib
+import hmac
 import json
 import os
 import re
@@ -35,7 +36,7 @@ class AccessError(WorkbenchError):
     pass
 
 
-def api(origin, path, *, token=None, body=None, raw=False):
+def api(origin, path, *, token=None, body=None, raw=False, request_key=None):
     url = urljoin(origin, path)
     if urlsplit(url).netloc != urlsplit(origin).netloc or urlsplit(url).scheme != "https":
         raise WorkbenchError("Workbench can only send requests to the configured HTTPS origin.")
@@ -44,6 +45,8 @@ def api(origin, path, *, token=None, body=None, raw=False):
         headers["Authorization"] = "Bearer " + token
     if body is not None:
         headers["Content-Type"] = "application/json"
+    if request_key:
+        headers["Idempotency-Key"] = request_key
     request = Request(url, data=body, headers=headers)
     try:
         with build_opener(NoRedirect()).open(request, timeout=25) as response:
@@ -82,7 +85,7 @@ def cached_token(origin, project):
     return token if TOKEN_PATTERN.fullmatch(token) else None
 
 
-def save_token(origin, project, token):
+def save_token(origin, project, token, *, replace=True):
     path = token_path(origin, project)
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as handle:
@@ -90,7 +93,13 @@ def save_token(origin, project, token):
         try:
             handle.write(token + "\n")
             handle.close()
-            temporary.replace(path)
+            if replace:
+                temporary.replace(path)
+            else:
+                try:
+                    os.link(temporary, path)
+                except FileExistsError:
+                    pass
         finally:
             temporary.unlink(missing_ok=True)
 
@@ -137,6 +146,38 @@ def manifest(origin, project):
         except AccessError:
             token = authorize(origin, project)
             return api(origin, path, token=token), token
+
+
+def submit_evidence(origin, body, project):
+    if not isinstance(project, str) or not PROJECT_PATTERN.fullmatch(project):
+        raise WorkbenchError("Specify a valid project ID in the submission.")
+    query = urlencode({"project": project})
+    endpoint = "/api/submissions?" + query
+    try:
+        public_manifest = api(origin, "/api/projects?" + query)
+    except AccessError:
+        public_manifest = {}
+    if public_manifest.get("anonymousSubmissions"):
+        cache_id = "/anonymous"
+        if not cached_token(origin, cache_id):
+            save_token(origin, cache_id, "wb_" + secrets.token_urlsafe(32), replace=False)
+        local_key = cached_token(origin, cache_id)
+        if not local_key:
+            raise WorkbenchError("The local anonymous submission key could not be read.")
+        request_key = hmac.new(local_key.encode(), body, hashlib.sha256).hexdigest()
+        return api(origin, endpoint, body=body, request_key=request_key)
+    return api(origin, endpoint, token=authorize(origin, project), body=body)
+
+
+def submission_status(origin, project, submission_id):
+    endpoint = "/api/submissions?" + urlencode({"project": project, "id": submission_id})
+    token = cached_token(origin, project)
+    if token and api(origin, "/api/agent-token?" + urlencode({"project": project}), token=token).get("authorized"):
+        return api(origin, endpoint, token=token)
+    try:
+        return api(origin, endpoint)
+    except AccessError:
+        return api(origin, endpoint, token=authorize(origin, project))
 
 
 def save_download(path, content):
@@ -203,11 +244,9 @@ def main():
         submission = json.loads(body)
         if not isinstance(submission, dict):
             raise WorkbenchError("The submission file must contain a JSON object.")
-        token = authorize(origin, submission.get("project"))
-        result = api(origin, "/api/submissions", token=token, body=body)
+        result = submit_evidence(origin, body, submission.get("project"))
     else:
-        token = authorize(origin, args.project)
-        result = api(origin, "/api/submissions?" + urlencode({"id": args.id}), token=token)
+        result = submission_status(origin, args.project, args.id)
     print(json.dumps(result, indent=2))
 
 

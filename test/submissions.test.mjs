@@ -7,7 +7,11 @@ import { issueToken, readAgentToken, serveSubmissions } from "../netlify/lib/sub
 const project = { id: "pilot", name: "Pilot", role: "contributor", repository: "owner/pilot",
   commit: "a".repeat(40), artifacts: ["bundle.zip"] };
 const env = {
-  WORKBENCH_PRIVATE_PROJECTS: JSON.stringify([project, { ...project, id: "other", role: "other" }]),
+  WORKBENCH_PRIVATE_PROJECTS: JSON.stringify([
+    project,
+    { ...project, id: "other", role: "other" },
+    { ...project, id: "demo", public: true, anonymousSubmissions: true },
+  ]),
   WORKBENCH_GITHUB_TOKEN: "test-token",
 };
 const task = { id: "check", revision: 1, status: "Ready", links: [{ label: "Bundle", href: "bundle.zip" }] };
@@ -128,4 +132,30 @@ test("browser approval grants only the matching CLI credential and cannot be reu
   assert.equal((await poll("wb_" + "B".repeat(43))).status, 202);
   assert.equal((await call("/api/submissions", upload(token))).status, 201);
   assert.equal(JSON.stringify([...entries]).includes(token), false);
+});
+
+test("anonymous demo uploads return only a receipt and leave other projects protected", async () => {
+  const { call, fetchProject } = harness();
+  const manifest = await fetchProject("/api/projects?project=demo");
+  assert.equal((await manifest.json()).anonymousSubmissions, true);
+  const endpoint = "/api/submissions?project=demo";
+  const evidence = { ...submission, project: "demo" };
+  const upload = {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "Idempotency-Key": "test-".repeat(8) },
+    body: JSON.stringify(evidence),
+  };
+
+  assert.equal((await call("/api/submissions?project=pilot", upload)).status, 401);
+  assert.equal((await call(endpoint, { ...upload, headers: { "Content-Type": "application/json" } })).status, 400);
+  const first = await call(endpoint, upload);
+  const receipt = await first.json();
+  assert.equal(first.status, 201);
+  assert.deepEqual(await (await call(endpoint, upload)).json(), receipt);
+  assert.deepEqual(await (await call(endpoint + "&id=" + receipt.id)).json(), receipt);
+  assert.equal((await call(endpoint)).status, 401);
+  const reviewer = async () => ({ roles: ["contributor-reviewer"] });
+  const record = await (await call(endpoint + "&id=" + receipt.id, {}, reviewer)).json();
+  assert.deepEqual(record.files, evidence.files);
+  assert.equal(record.userId, null);
 });

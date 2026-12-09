@@ -42,6 +42,8 @@ The function reads `project.json` and the approved artifacts at that commit from
 
 For a public read-only demo from a private repository, set `"public": true` on that registration. Anyone can then read its manifest and download the listed artifacts. Registrations without this flag require the project's collaborator role.
 
+To allow anonymous uploads on a public test project, also set `"anonymousSubmissions": true`. The CLI handles anonymous submission and receipt lookup automatically. Direct clients use `POST /api/submissions?project=PROJECT` with a random `Idempotency-Key` header of 32–96 URL-safe characters. Reuse that header for an identical retry. `GET /api/submissions?project=PROJECT&id=ID` returns the anonymous receipt. The project reviewer role is still required to list submissions or read their evidence.
+
 ## Contribute with an agent
 
 Open a ready task on the board and use **Copy agent prompt**. The prompt names the exact task revision and project commit and describes how to download inputs, run the project's checks locally, and upload text evidence.

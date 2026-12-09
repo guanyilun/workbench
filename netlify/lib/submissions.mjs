@@ -132,14 +132,15 @@ export async function serveSubmissions(request, { getUser, store, env, requestFi
 
     const projectId = query.get("project") ?? agent?.projectId;
     const project = configuredProjects(env.WORKBENCH_PRIVATE_PROJECTS).find(entry => entry.id === projectId);
+    const anonymous = !agent && project?.anonymousSubmissions;
     if (request.method === "GET") {
       const reviewer = !agent && await getUser();
       const reviewRole = project?.role && project.role + "-reviewer";
       const canReview = Boolean(reviewRole && reviewer?.roles?.includes(reviewRole));
-      if (!project || (!canReview && (!agent || agent.projectId !== project.id))) {
+      const id = query.get("id");
+      if (!project || (!canReview && agent?.projectId !== project.id && !(anonymous && id))) {
         return json({ error: "Project access is required" }, 401);
       }
-      const id = query.get("id");
       const prefix = "submissions/" + project.id + "/";
       if (!id && canReview) {
         const { blobs } = await store.list({ prefix });
@@ -148,22 +149,31 @@ export async function serveSubmissions(request, { getUser, store, env, requestFi
       if (!id || !/^[a-f0-9]{64}$/.test(id)) return json({ error: "A submission ID is required" }, 400);
 
       const record = await store.get(prefix + id, blobJson);
-      if (!record || (!canReview && record.userId !== agent.userId)) {
+      if (!record || (!canReview && record.userId !== (agent?.userId ?? null) &&
+          !(project.anonymousSubmissions && record.userId === null))) {
         return json({ error: "Submission not found" }, 404);
       }
       return json(canReview ? record : record.receipt);
     }
 
-    if (!agent) return json({ error: "A collaborator upload token is required" }, 401);
-    if (!project || agent.projectId !== project.id) return json({ error: "Token cannot upload to this project" }, 403);
+    if (!agent && !anonymous) return json({ error: "A collaborator upload token is required" }, 401);
+    if (!project || (agent && agent.projectId !== project.id)) {
+      return json({ error: "Token cannot upload to this project" }, 403);
+    }
+
+    const requestKey = request.headers.get("idempotency-key");
+    if (anonymous && !/^[A-Za-z0-9_-]{32,96}$/.test(requestKey ?? "")) {
+      return json({ error: "Provide a random Idempotency-Key for this submission" }, 400);
+    }
 
     const input = await readBody(request);
     if (input.error) return json({ error: input.error }, input.status);
     const submission = submissionFields(input.body);
     if (!submission) return json({ error: "Provide a project, task, revision, sourceCommit, summary, and text files" }, 400);
-    if (submission.project !== project.id) return json({ error: "Token cannot upload to this project" }, 403);
+    if (submission.project !== project.id) return json({ error: "Submission does not match the requested project" }, 403);
 
-    const id = sha256(JSON.stringify([agent.userId, submission]));
+    const userId = agent?.userId ?? null;
+    const id = sha256(JSON.stringify([userId ?? ["anonymous", requestKey], submission]));
     const key = "submissions/" + project.id + "/" + id;
     const existing = await store.get(key, blobJson);
     if (existing) return json(existing.receipt);
@@ -189,7 +199,7 @@ export async function serveSubmissions(request, { getUser, store, env, requestFi
       submittedAt: new Date().toISOString(),
     };
     const { modified } = await store.setJSON(key, {
-      userId: agent.userId,
+      userId,
       receipt,
       summary: submission.summary,
       files: submission.files,
