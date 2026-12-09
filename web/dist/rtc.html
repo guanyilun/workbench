@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Live pairing · Scientific Workbench</title>
+  <link rel="stylesheet" href="./style.css">
+  <script src="./rtc.js" type="module"></script>
+</head>
+<body>
+  <header class="site-header"><div class="container header-inner">
+    <a class="brand" href="./">Scientific Workbench</a>
+  </div></header>
+  <main class="container">
+    <header class="page-header"><h1>Live pairing</h1></header>
+    <section class="panel">
+      <p id="context"></p>
+      <p id="status" role="status"></p>
+      <div class="actions">
+        <button id="start" class="button" type="button">Create session</button>
+        <button id="close" type="button" hidden>Close session</button>
+      </div>
+      <div id="invitation" hidden>
+        <label for="join-link">Pairing link</label>
+        <input id="join-link" type="text" readonly>
+        <button id="copy" type="button">Copy link</button>
+      </div>
+      <ol id="messages" role="log" aria-label="Messages"></ol>
+      <form id="send" hidden>
+        <label for="message">Message</label>
+        <input id="message" type="text" maxlength="2000" required>
+        <button type="submit">Send</button>
+      </form>
+    </section>
+  </main>
+</body>
+</html>

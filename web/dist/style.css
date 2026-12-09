@@ -83,3 +83,7 @@ button.task-link[aria-pressed="true"] { background: var(--accent-pale); border-c
 #session-status:empty { display: none; }
 .agent-instructions textarea { box-sizing: border-box; display: block; width: 100%; margin: .7rem 0; padding: .5rem; font: inherit; }
 .agent-instructions button { margin: .25rem .65rem .25rem 0; font: inherit; cursor: pointer; }
+
+#join-link, #message { width: min(100%, 40rem); padding: .45rem; font: inherit; }
+#invitation, #send { margin-top: 1rem; }
+#messages { padding-left: 1.4rem; overflow-wrap: anywhere; }

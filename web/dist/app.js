@@ -101,6 +101,12 @@ function showTask(task, project, manifestUrl, entry) {
   );
   if (project.projectId && project.sourceCommit && task.status.toLowerCase() === "ready") {
     detail.append(agentInstructions(project, task, manifestUrl));
+    if (project.anonymousSubmissions) {
+      const pairing = element("a", "Start live pairing");
+      pairing.href = "/rtc.html?" + new URLSearchParams({ project: project.projectId, task: task.id });
+      pairing.className = "task-link";
+      detail.append(pairing);
+    }
   }
   if (entry.canReview) {
     const review = element("a", "View submission IDs");

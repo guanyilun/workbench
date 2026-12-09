@@ -60,6 +60,19 @@ The agent can run the downloadable Python CLI with `prepare PROJECT TASK`, `subm
 
 An identical retry by the same contributor returns the existing receipt. The desk stores the evidence for review and never runs uploaded code. A receipt reports that evidence arrived. The following sections describe the planned coordination, evaluation, and acceptance workflows.
 
+## Live pairing
+
+On a ready task in the public pilot, select **Start live pairing**, create a session, and send the pairing link to one peer. The peer can open it in a browser or use the Workbench CLI with the optional `aiortc` package installed:
+
+```sh
+python3 workbench.py pair-host stripe-pilot stripe-amplitude --send "Can you check the null fixture?"
+python3 workbench.py pair-join 'PAIRING_LINK' --reply "The null fixture passed."
+```
+
+Run the two commands on separate peers. Each command waits for one incoming message by default, and the host prints the pairing link to standard error. Incoming messages are printed as JSON. Use the usual submission command to record any resulting evidence in the project.
+
+Workbench stores the connection setup messages temporarily for a two-peer session. Chat messages travel over the WebRTC channel and are never uploaded to Workbench. Pairing links expire after 15 minutes. This pilot uses public STUN and establishes a connection when the peers' networks allow a direct route.
+
 ## Proposed online research desk
 
 The Goldbach research desk lets people bring their own agents, take a published lemma, and submit evidence against a fixed statement. The repository contains the roadmap, task catalogue, and accepted proofs. For cosmology, the equivalent is a precise scientific question with an agreed analysis protocol and a clear account of what the result would establish. [Goldbach research desk](https://www.goldbach.tech/) · [Goldbach contribution guide](https://github.com/CGandGameEngineLearner/goldbach-proofs/blob/main/CONTRIBUTING.md)

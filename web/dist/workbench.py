@@ -2,6 +2,7 @@
 """Download Workbench tasks and submit evidence using browser approval."""
 
 import argparse
+import asyncio
 import hashlib
 import hmac
 import json
@@ -36,7 +37,7 @@ class AccessError(WorkbenchError):
     pass
 
 
-def api(origin, path, *, token=None, body=None, raw=False, request_key=None):
+def api(origin, path, *, token=None, body=None, raw=False, request_key=None, method=None):
     url = urljoin(origin, path)
     if urlsplit(url).netloc != urlsplit(origin).netloc or urlsplit(url).scheme != "https":
         raise WorkbenchError("Workbench can only send requests to the configured HTTPS origin.")
@@ -47,10 +48,12 @@ def api(origin, path, *, token=None, body=None, raw=False, request_key=None):
         headers["Content-Type"] = "application/json"
     if request_key:
         headers["Idempotency-Key"] = request_key
-    request = Request(url, data=body, headers=headers)
+    request = Request(url, data=body, headers=headers, method=method)
     try:
         with build_opener(NoRedirect()).open(request, timeout=25) as response:
             content = response.read()
+            if response.status == 204:
+                return None
     except HTTPError as error:
         try:
             message = json.loads(error.read(16_384)).get("error")
@@ -207,6 +210,115 @@ def prepare(origin, project, task_id, directory):
     return record
 
 
+async def pair(origin, args):
+    try:
+        from aiortc import RTCConfiguration, RTCIceServer, RTCPeerConnection, RTCSessionDescription
+    except ImportError:
+        raise WorkbenchError("Install aiortc in your Python environment to use live pairing.") from None
+
+    async def signal(query, **options):
+        return await asyncio.to_thread(api, origin, "/api/rtc?" + urlencode(query), **options)
+
+    host = args.command == "pair-host"
+    if host:
+        session = await signal({"project": args.project, "task": args.task}, method="POST")
+        room = session["room"]
+        token = session["hostToken"]
+    else:
+        url = urlsplit(args.link)
+        if f"{url.scheme}://{url.netloc}" != origin or url.path != "/rtc.html":
+            raise WorkbenchError("Use a pairing link from this Workbench origin.")
+        fields = parse_qs(url.fragment)
+        room = fields.get("room", [""])[0]
+        token = fields.get("token", [""])[0]
+        if not re.fullmatch(r"[a-f0-9]{32}", room) or not re.fullmatch(r"[A-Za-z0-9_-]{43}", token):
+            raise WorkbenchError("The pairing link is invalid.")
+        session = await signal({"room": room}, token=token)
+
+    async def exchange():
+        peer = RTCPeerConnection(RTCConfiguration(
+            iceServers=[RTCIceServer(**entry) for entry in session["iceServers"]]
+        ))
+        connected = asyncio.Event()
+        finished = asyncio.Event()
+        messages = []
+        channel = None
+
+        def use_channel(data_channel):
+            nonlocal channel
+            channel = data_channel
+
+            @data_channel.on("open")
+            def opened():
+                if connected.is_set():
+                    return
+                for text in args.send:
+                    data_channel.send(text)
+                connected.set()
+                if args.expect == 0:
+                    finished.set()
+
+            @data_channel.on("message")
+            def received(text):
+                if not isinstance(text, str) or len(text) > 8000:
+                    return
+                messages.append(text)
+                print(json.dumps({"from": "peer", "message": text}), flush=True)
+                if args.reply is not None and len(messages) == 1:
+                    data_channel.send(args.reply)
+                if len(messages) >= args.expect:
+                    finished.set()
+
+            if data_channel.readyState == "open":
+                opened()
+
+        async def remote_description():
+            current = session.get("signal")
+            while not current:
+                current = (await signal({"room": room}, token=token)).get("signal")
+                if not current:
+                    await asyncio.sleep(2.5)
+            return RTCSessionDescription(**current)
+
+        async def publish():
+            local = peer.localDescription
+            await signal({"room": room}, token=token, method="PUT",
+                         body=json.dumps({"type": local.type, "sdp": local.sdp}).encode())
+
+        try:
+            if host:
+                use_channel(peer.createDataChannel("workbench"))
+                await peer.setLocalDescription(await peer.createOffer())
+                await publish()
+                fragment = urlencode({"room": room, "token": session["guestToken"]})
+                print(f"Pairing link: {origin}/rtc.html#{fragment}", file=sys.stderr, flush=True)
+                await peer.setRemoteDescription(await remote_description())
+            else:
+                peer.on("datachannel", use_channel)
+                await peer.setRemoteDescription(await remote_description())
+                await peer.setLocalDescription(await peer.createAnswer())
+                await publish()
+
+            await connected.wait()
+            await finished.wait()
+            while channel.bufferedAmount:
+                await asyncio.sleep(0.1)
+            await asyncio.sleep(0.6)
+        finally:
+            await peer.close()
+
+    try:
+        await asyncio.wait_for(exchange(), timeout=args.timeout)
+    except asyncio.TimeoutError:
+        raise WorkbenchError("Pairing timed out waiting for the other peer or a direct network connection.") from None
+    finally:
+        if host:
+            try:
+                await signal({"room": room}, token=token, method="DELETE")
+            except WorkbenchError:
+                pass
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--origin", default=DEFAULT_ORIGIN, help="Workbench HTTPS origin")
@@ -223,12 +335,28 @@ def main():
     status = commands.add_parser("status")
     status.add_argument("project")
     status.add_argument("id")
+    host = commands.add_parser("pair-host", help="Create a live WebRTC session")
+    host.add_argument("project")
+    host.add_argument("task")
+    guest = commands.add_parser("pair-join", help="Join a live WebRTC session")
+    guest.add_argument("link")
+    for pairing in (host, guest):
+        pairing.add_argument("--send", action="append", default=[], help="Send a message upon connection")
+        pairing.add_argument("--reply", help="Reply to the first message received")
+        pairing.add_argument("--expect", type=int, default=1, help="Messages to receive before exiting")
+        pairing.add_argument("--timeout", type=int, default=120)
     args = parser.parse_args()
     origin = args.origin.rstrip("/")
     address = urlsplit(origin)
     if address.scheme != "https" or not address.hostname or address.username or address.path or address.query or address.fragment:
         raise WorkbenchError("Use the Workbench HTTPS origin without a path or credentials.")
 
+    if args.command in {"pair-host", "pair-join"}:
+        messages = args.send + ([args.reply] if args.reply is not None else [])
+        if args.expect < 0 or not 1 <= args.timeout <= 900 or any(len(text) > 2000 for text in messages):
+            raise WorkbenchError("Use at most 2,000 characters per message and a timeout of 1–900 seconds.")
+        asyncio.run(pair(origin, args))
+        return
     if args.command == "projects":
         result = api(origin, "/api/projects")
     elif args.command == "auth":
