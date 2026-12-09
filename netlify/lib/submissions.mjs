@@ -131,7 +131,8 @@ export async function serveSubmissions(request, { getUser, store, env, requestFi
     }
 
     const projectId = query.get("project") ?? agent?.projectId;
-    const project = configuredProjects(env.WORKBENCH_PRIVATE_PROJECTS).find(entry => entry.id === projectId);
+    const project = configuredProjects(env.WORKBENCH_PRIVATE_PROJECTS, env.WORKBENCH_ANONYMOUS_PROJECTS)
+      .find(entry => entry.id === projectId);
     const anonymous = !agent && project?.anonymousSubmissions;
     if (request.method === "GET") {
       const reviewer = !agent && await getUser();

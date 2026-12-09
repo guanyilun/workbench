@@ -10,8 +10,9 @@ const env = {
   WORKBENCH_PRIVATE_PROJECTS: JSON.stringify([
     project,
     { ...project, id: "other", role: "other" },
-    { ...project, id: "demo", public: true, anonymousSubmissions: true },
+    { ...project, id: "demo", public: true },
   ]),
+  WORKBENCH_ANONYMOUS_PROJECTS: "demo,pilot",
   WORKBENCH_GITHUB_TOKEN: "test-token",
 };
 const task = { id: "check", revision: 1, status: "Ready", links: [{ label: "Bundle", href: "bundle.zip" }] };

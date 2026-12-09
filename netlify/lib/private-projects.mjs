@@ -22,9 +22,10 @@ function projectUrl(id, artifact) {
   return FUNCTION_URL + "?" + params;
 }
 
-export function configuredProjects(value) {
+export function configuredProjects(value, anonymousProjects = "") {
   const projects = JSON.parse(value ?? "[]");
   const ids = new Set();
+  const anonymousIds = new Set(anonymousProjects.split(",").map(id => id.trim()));
   for (const project of projects) {
     if (
       !/^[a-z0-9-]+$/.test(project.id ?? "") ||
@@ -43,7 +44,10 @@ export function configuredProjects(value) {
     }
     ids.add(project.id);
   }
-  return projects;
+  return projects.map(project => ({
+    ...project,
+    anonymousSubmissions: Boolean(project.public && (project.anonymousSubmissions || anonymousIds.has(project.id))),
+  }));
 }
 
 export async function githubFile(project, file, token, requestFile = fetch) {
@@ -70,7 +74,7 @@ export async function serveProjects(request, { getUser, getAgent, env, requestFi
     const { searchParams } = new URL(request.url);
     const id = searchParams.get("project");
     const artifact = searchParams.get("artifact");
-    const projects = configuredProjects(env.WORKBENCH_PRIVATE_PROJECTS);
+    const projects = configuredProjects(env.WORKBENCH_PRIVATE_PROJECTS, env.WORKBENCH_ANONYMOUS_PROJECTS);
     const authorization = request.headers.get("authorization");
     const agent = authorization && await getAgent(authorization);
     if (authorization && !agent) return json({ error: "Upload token is invalid or expired" }, 401);
