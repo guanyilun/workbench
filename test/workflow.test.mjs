@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { serveProjects } from "../netlify/lib/private-projects.mjs";
-import { serveSubmissions } from "../netlify/lib/submissions.mjs";
+import { readAgentToken, serveSubmissions } from "../netlify/lib/submissions.mjs";
 import { serveWorkflow } from "../netlify/lib/workflow.mjs";
 import { serveWorkflowSync } from "../netlify/lib/workflow-sync.mjs";
 import { sha256 } from "../netlify/lib/workflow-state.mjs";
@@ -25,6 +25,9 @@ function fixture() {
   const store = {
     async get(key) { return structuredClone(records.get(key)?.data ?? null); },
     async getWithMetadata(key) { return structuredClone(records.get(key) ?? null); },
+    async list({ prefix }) {
+      return { blobs: [...records.keys()].filter(key => key.startsWith(prefix)).map(key => ({ key })) };
+    },
     async setJSON(key, data, conditions = {}) {
       const current = records.get(key);
       if (conditions.onlyIfNew && current) return { modified: false };
@@ -44,6 +47,7 @@ function fixture() {
   const env = { WORKBENCH_PRIVATE_PROJECTS: JSON.stringify([project]), WORKBENCH_GITHUB_TOKEN: "mock" };
   let main = next;
   const releases = new Map();
+  const reviewerPolicies = new Map();
   const requestFile = async url => {
     if (url.pathname.endsWith("/git/ref/heads/main")) {
       return Response.json({ ref: "refs/heads/main", object: { type: "commit", sha: main } });
@@ -52,6 +56,10 @@ function fixture() {
       const release = releases.get(url.searchParams.get("ref"));
       return release ? Response.json(release) : new Response(null, { status: 404 });
     }
+    if (url.pathname.endsWith("/workbench-review-keys.json")) {
+      const policy = reviewerPolicies.get(url.searchParams.get("ref"));
+      return policy ? Response.json(policy) : new Response(null, { status: 404 });
+    }
     if (url.pathname.endsWith("bundle.zip")) return new Response(url.searchParams.get("ref"));
     return Response.json(manifests.get(url.searchParams.get("ref")));
   };
@@ -59,6 +67,7 @@ function fixture() {
   const request = (path, options) => new Request(origin + path, options);
   const deps = (user = null) => ({
     store, workflowStore: store, requestFile, env, getUser: async () => user,
+    getAgent: authorization => readAgentToken(authorization, store),
     verifyOrigin: req => assert.equal(req.headers.get("origin"), origin),
   });
   const workflow = (action, user = maintainer, query = "", requestOrigin = origin) => serveWorkflow(
@@ -81,7 +90,16 @@ function fixture() {
   const sync = () => serveWorkflowSync(request("/api/workflow-sync?project=pilot", {
     method: "POST", body: JSON.stringify({ commit: bad }),
   }), deps());
-  return { workflow, board, submission, records, sync, releases, setMain: value => { main = value; } };
+  const review = (query = "", token, method = "GET") => serveSubmissions(
+    request("/api/submissions?project=pilot" + query, {
+      method, headers: token ? { Authorization: "Bearer " + token } : {},
+    }), deps(),
+  );
+  const reviewFeed = token => serveWorkflow(request("/api/workflow?project=pilot", {
+    headers: { Authorization: "Bearer " + token },
+  }), deps());
+  return { workflow, board, submission, records, sync, releases, review, reviewFeed, reviewerPolicies,
+    setMain: value => { main = value; } };
 }
 
 test("publication and acceptance allow an offline agent to retrieve the exact prerequisite", async () => {
@@ -162,4 +180,32 @@ test("a Git-authorized release publishes and accepts atomically without a Workbe
   releases.set(third, { ...release, publish: { baseCommit: next } });
   assert.equal((await sync()).status, 409);
   assert.equal((await (await workflow(null, null)).json()).gitRelease, next);
+});
+
+test("a Git reviewer can retrieve private evidence and loses access when the grant expires or disappears", async () => {
+  const { submission, review, reviewFeed, reviewerPolicies, setMain } = fixture();
+  const { id } = await (await submission()).json();
+  const token = "wr_" + "Y".repeat(43);
+  const key = { sha256: sha256(token), expiresAt: new Date(Date.now() + 60_000).toISOString() };
+  reviewerPolicies.set(next, { version: 1, project: "different-project", keys: [key] });
+  assert.equal((await review("&id=" + id, token)).status, 401);
+  reviewerPolicies.set(next, { version: 1, project: "pilot", keys: [key] });
+
+  const anonymous = await (await review("&id=" + id)).json();
+  assert.equal(anonymous.files, undefined);
+  assert.equal((await review("&details=1")).status, 401);
+  const list = await (await review("&details=1", token)).json();
+  assert.equal(list.submissions[0].id, id);
+  assert.ok(list.submissions[0].submittedAt);
+  const record = await (await review("&id=" + id, token)).json();
+  assert.equal(record.files.find(file => file.name === "notes.txt").content, "private notes");
+  assert.equal((await (await reviewFeed(token)).json()).events[0].submission, id);
+  assert.equal((await review("", token, "POST")).status, 401);
+  assert.equal((await review("&id=" + id, "wr_" + "Z".repeat(43))).status, 401);
+
+  key.expiresAt = new Date(Date.now() - 1000).toISOString();
+  assert.equal((await review("&id=" + id, token)).status, 401);
+  key.expiresAt = new Date(Date.now() + 60_000).toISOString();
+  setMain(third);
+  assert.equal((await reviewFeed(token)).status, 401);
 });

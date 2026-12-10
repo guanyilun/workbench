@@ -3,6 +3,7 @@
 
 import argparse
 import asyncio
+from datetime import datetime, timedelta, timezone
 import hashlib
 import hmac
 import json
@@ -21,6 +22,7 @@ DEFAULT_ORIGIN = "https://scientific-workbench.netlify.app"
 MAX_SUBMISSION = 256 * 1024
 APPROVAL_SECONDS = 600
 TOKEN_PATTERN = re.compile(r"wb_[A-Za-z0-9_-]{43}")
+REVIEW_PATTERN = re.compile(r"wr_[A-Za-z0-9_-]{43}")
 PROJECT_PATTERN = re.compile(r"[a-z0-9-]+")
 
 
@@ -80,12 +82,12 @@ def token_path(origin, project):
     return config_root / "scientific-workbench" / (key + ".token")
 
 
-def cached_token(origin, project):
+def cached_token(origin, project, pattern=TOKEN_PATTERN):
     try:
         token = token_path(origin, project).read_text(encoding="utf-8").strip()
     except OSError:
         return None
-    return token if TOKEN_PATTERN.fullmatch(token) else None
+    return token if pattern.fullmatch(token) else None
 
 
 def save_token(origin, project, token, *, replace=True):
@@ -149,6 +151,67 @@ def manifest(origin, project):
         except AccessError:
             token = authorize(origin, project)
             return api(origin, path, token=token), token
+
+
+def review_key_name(project):
+    if not PROJECT_PATTERN.fullmatch(project):
+        raise WorkbenchError("Specify a valid project ID.")
+    return "/review/" + project
+
+
+def reviewer_token(origin, project):
+    token = cached_token(origin, review_key_name(project), REVIEW_PATTERN)
+    if not token:
+        raise WorkbenchError("Run review-init and commit the reviewer key fingerprint to the project repository first.")
+    return token
+
+
+def enable_review(origin, project, repository):
+    local_name = review_key_name(project)
+    if not (repository / ".git").exists():
+        raise WorkbenchError("Specify the root of the project's Git checkout.")
+    path = repository / "workbench-review-keys.json"
+    if path.is_symlink():
+        raise WorkbenchError("The reviewer grant must be a regular repository file.")
+    if path.exists():
+        policy = json.loads(path.read_text(encoding="utf-8"))
+        if (not isinstance(policy, dict) or policy.get("version") != 1 or
+                policy.get("project") != project or not isinstance(policy.get("keys"), list) or
+                not all(isinstance(key, dict) for key in policy["keys"])):
+            raise WorkbenchError("The existing reviewer grant is invalid or belongs to a different project.")
+    else:
+        policy = {"version": 1, "project": project, "keys": []}
+
+    token = cached_token(origin, local_name, REVIEW_PATTERN)
+    if not token:
+        save_token(origin, local_name, "wr_" + secrets.token_urlsafe(32), replace=False)
+        token = reviewer_token(origin, project)
+    digest = hashlib.sha256(token.encode()).hexdigest()
+    expires = (datetime.now(timezone.utc) + timedelta(days=30)).replace(microsecond=0).isoformat()
+    for key in policy["keys"]:
+        if key.get("sha256") == digest:
+            key["expiresAt"] = expires
+            break
+    else:
+        policy["keys"].append({"sha256": digest, "expiresAt": expires})
+    path.write_text(json.dumps(policy, indent=2) + "\n", encoding="utf-8")
+    return {"grantFile": str(path), "expiresAt": expires,
+            "next": "Commit and push the grant file to main in the project repository."}
+
+
+def review(origin, project, submission_id, filename):
+    params = {"project": project, "details": 1}
+    if submission_id:
+        params["id"] = submission_id
+    if filename and not submission_id:
+        raise WorkbenchError("Specify a submission ID when selecting a file.")
+    evidence = api(origin, "/api/submissions?" + urlencode(params), token=reviewer_token(origin, project))
+    if not filename:
+        return evidence
+    file = next((file for file in evidence["files"] if file["name"] == filename), None)
+    if not file:
+        raise WorkbenchError("That evidence file does not exist.")
+    return file["content"]
 
 
 def submit_evidence(origin, body, project):
@@ -337,8 +400,16 @@ def main():
     updates = commands.add_parser("updates", help="Read a project's activity since a cursor")
     updates.add_argument("project")
     updates.add_argument("--after", type=int, default=0)
+    updates.add_argument("--review", action="store_true", help="Include the private reviewer feed")
     sync = commands.add_parser("sync", help="Import a release committed to the project repository")
     sync.add_argument("project")
+    review_init = commands.add_parser("review-init", help="Prepare a Git-backed reviewer grant")
+    review_init.add_argument("project")
+    review_init.add_argument("repository", type=Path)
+    review_command = commands.add_parser("review", help="List submissions or read submitted evidence")
+    review_command.add_argument("project")
+    review_command.add_argument("id", nargs="?")
+    review_command.add_argument("--file", help="Print one submitted file as text")
     auth = commands.add_parser("auth")
     auth.add_argument("project")
     fetch = commands.add_parser("prepare")
@@ -376,12 +447,22 @@ def main():
         result = api(origin, "/api/projects")
     elif args.command == "sync":
         result = api(origin, "/api/workflow-sync?" + urlencode({"project": args.project}), method="POST")
+    elif args.command == "review-init":
+        result = enable_review(origin, args.project, args.repository)
+    elif args.command == "review":
+        result = review(origin, args.project, args.id, args.file)
+        if args.file:
+            print(result, end="" if result.endswith("\n") else "\n")
+            return
     elif args.command == "updates":
         path = "/api/workflow?" + urlencode({"project": args.project, "after": args.after})
-        try:
-            result = api(origin, path)
-        except AccessError:
-            result = api(origin, path, token=authorize(origin, args.project))
+        if args.review:
+            result = api(origin, path, token=reviewer_token(origin, args.project))
+        else:
+            try:
+                result = api(origin, path)
+            except AccessError:
+                result = api(origin, path, token=authorize(origin, args.project))
     elif args.command == "auth":
         authorize(origin, args.project)
         result = {"authorized": True, "project": args.project}

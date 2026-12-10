@@ -72,7 +72,11 @@ Acceptance in this pilot is a maintainer decision. The sections below describe f
 
 ### Test the handoff online without Workbench accounts
 
-For a public pilot with anonymous submissions enabled, a project owner can authorize decisions by committing `workbench-release.json` to `main` in the registered project repository. Use the existing GitHub access to review and push that file. If you need to inspect an anonymous submission first, its evidence is in the project's Netlify Blobs store under `workbench-evidence/submissions/PROJECT/RECEIPT`.
+For a public pilot with anonymous submissions enabled, the project owner can review submissions and authorize decisions using the registered project repository.
+
+Run `python3 workbench.py review-init PROJECT /path/to/project-repo` once per reviewer machine to create a local read-only credential and write its fingerprint and 30-day expiry to `workbench-review-keys.json`. Commit and push that file to the private project repository's `main`. Run `review PROJECT` to list dated receipts, `review PROJECT RECEIPT --file report.txt` to read a file, and `updates PROJECT --review` to include submission events. The credential stays on the reviewer machine. Removing its fingerprint from `main` revokes read access.
+
+Authorize decisions by committing `workbench-release.json` to `main` in the same repository:
 
 ```json
 {

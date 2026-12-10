@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { configuredProjects, githubFile, json, projectRoles } from "./private-projects.mjs";
 import { blueprintView, readWorkflow, recordSubmission, submissionKey } from "./workflow-state.mjs";
+import { canReviewFromGit, isGitReviewCredential } from "./git-review.mjs";
 
 const TOKEN_LIFETIME = 2 * 60 * 60 * 1000;
 const APPROVAL_LIFETIME = 10 * 60 * 1000;
@@ -127,18 +128,21 @@ export async function serveSubmissions(request, { getUser, store, workflowStore,
   try {
     const query = new URL(request.url).searchParams;
     const authorization = request.headers.get("authorization") ?? "";
-    const agent = authorization && await readAgentToken(authorization, store);
-    if (authorization && !agent) {
+    const gitCredential = request.method === "GET" && isGitReviewCredential(authorization);
+    const agent = authorization && !gitCredential && await readAgentToken(authorization, store);
+    if (authorization && !agent && !gitCredential) {
       return json({ error: "Upload token is invalid or expired" }, 401);
     }
 
     const projectId = query.get("project") ?? agent?.projectId;
     const project = configuredProjects(env.WORKBENCH_PRIVATE_PROJECTS, env.WORKBENCH_ANONYMOUS_PROJECTS)
       .find(entry => entry.id === projectId);
+    const gitReviewer = gitCredential && await canReviewFromGit(project, authorization, env, requestFile);
+    if (gitCredential && !gitReviewer) return json({ error: "Git reviewer access is invalid or expired" }, 401);
     const anonymous = !agent && project?.anonymousSubmissions;
     if (request.method === "GET") {
-      const reviewer = !agent && await getUser();
-      const canReview = Boolean(project && projectRoles(project, reviewer).reviewer);
+      const reviewer = !agent && !gitReviewer && await getUser();
+      const canReview = gitReviewer || Boolean(project && projectRoles(project, reviewer).reviewer);
       const id = query.get("id");
       if (!project || (!canReview && agent?.projectId !== project.id && !(anonymous && id))) {
         return json({ error: "Project access is required" }, 401);
@@ -146,6 +150,15 @@ export async function serveSubmissions(request, { getUser, store, workflowStore,
       const prefix = "submissions/" + project.id + "/";
       if (!id && canReview) {
         const { blobs } = await store.list({ prefix });
+        if (query.get("details") === "1") {
+          const state = await readWorkflow(workflowStore, project.id);
+          const receipts = (await Promise.all(blobs.map(async blob => {
+            const entry = await store.get(blob.key, blobJson);
+            return entry && submissionReceipt(entry, state);
+          }))).filter(Boolean);
+          receipts.sort((a, b) => b.submittedAt.localeCompare(a.submittedAt) || a.id.localeCompare(b.id));
+          return json({ submissions: receipts });
+        }
         return json({ submissions: blobs.map(blob => blob.key.slice(prefix.length)) });
       }
       if (!id || !/^[a-f0-9]{64}$/.test(id)) return json({ error: "A submission ID is required" }, 400);
@@ -156,8 +169,7 @@ export async function serveSubmissions(request, { getUser, store, workflowStore,
         return json({ error: "Submission not found" }, 404);
       }
       const state = await readWorkflow(workflowStore, project.id);
-      const accepted = state?.decisions.find(entry => entry.submission === id);
-      const receipt = accepted ? { ...record.receipt, status: "accepted", result: accepted.id } : record.receipt;
+      const receipt = submissionReceipt(record, state);
       return json(canReview ? { ...record, receipt } : receipt);
     }
 
@@ -232,4 +244,9 @@ export async function serveSubmissions(request, { getUser, store, workflowStore,
   } catch {
     return json({ error: "Submissions are currently unavailable" }, 503);
   }
+}
+
+function submissionReceipt(record, state) {
+  const accepted = state?.decisions.find(entry => entry.submission === record.receipt.id);
+  return accepted ? { ...record.receipt, status: "accepted", result: accepted.id } : record.receipt;
 }

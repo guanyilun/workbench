@@ -1,4 +1,5 @@
 import { configuredProjects, githubFile, json, projectRoles } from "./private-projects.mjs";
+import { canReviewFromGit, isGitReviewCredential } from "./git-review.mjs";
 import {
   acceptSubmission, acceptedArtifactUrl, blueprintView, currentBlueprint, publishBlueprint, readWorkflow,
   sha256, strongJSON, submissionKey, WorkflowError,
@@ -35,9 +36,12 @@ export async function serveWorkflow(request, { store, env, getUser, getAgent, ve
       .find(entry => entry.id === query.get("project"));
     if (!project) return json({ error: "Project not found" }, 404);
     const bearer = request.headers.get("authorization");
-    const agent = bearer && await getAgent(bearer);
-    if (bearer && !agent) return json({ error: "Workspace token is invalid or expired" }, 401);
-    const user = !agent && await getUser();
+    const gitCredential = request.method === "GET" && isGitReviewCredential(bearer);
+    const agent = bearer && !gitCredential && await getAgent(bearer);
+    if (bearer && !agent && !gitCredential) return json({ error: "Workspace token is invalid or expired" }, 401);
+    const gitReviewer = gitCredential && await canReviewFromGit(project, bearer, env, requestFile);
+    if (gitCredential && !gitReviewer) return json({ error: "Git reviewer access is invalid or expired" }, 401);
+    const user = !agent && !gitReviewer && await getUser();
     const roles = projectRoles(project, user);
 
     if (request.method === "GET") {
@@ -73,7 +77,7 @@ export async function serveWorkflow(request, { store, env, getUser, getAgent, ve
         })),
         cursor,
         hasMore: cursor < events.length,
-        events: page.filter(item => roles.reviewer || item.type !== "submission_received").map(withoutActor),
+        events: page.filter(item => gitReviewer || roles.reviewer || item.type !== "submission_received").map(withoutActor),
       });
     }
 
