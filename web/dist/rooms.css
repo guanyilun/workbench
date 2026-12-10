@@ -1,0 +1,63 @@
+:root { --room-width: 72rem; }
+.container { max-width: var(--room-width); }
+main { padding-bottom: 3rem; }
+.room-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(14rem, 19rem); gap: 1.15rem; align-items: start; }
+.lobby { max-width: 56rem; margin: 0 auto; }
+.lobby-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.lobby-panel { min-height: 13rem; }
+.lobby-panel p { margin: .65rem 0 1rem; }
+#join { margin-top: .75rem; }
+#join label, .composer label { font-size: .85rem; color: var(--muted); font-weight: 600; }
+.join-row, .composer-top, .composer-bottom { display: flex; align-items: center; flex-wrap: wrap; gap: .55rem; }
+.join-row { margin-top: .25rem; }
+.join-row input { flex: 1; min-width: 7rem; }
+button, select, input, textarea { font: inherit; }
+button, select, input:not([type=file]):not([type=checkbox]), textarea {
+  background: var(--surface); border: 1px solid var(--line); border-radius: .45rem; padding: .45rem .65rem; color: var(--ink);
+}
+button { cursor: pointer; font-size: .875rem; font-weight: 650; }
+button:hover { background: var(--accent-pale); }
+button:disabled { cursor: default; opacity: .6; }
+button.primary { background: var(--accent-dark); border-color: var(--accent-dark); color: white; }
+button.primary:hover { background: #07392e; }
+.room-header, .discussion-header { display: flex; align-items: center; justify-content: space-between; gap: .8rem; flex-wrap: wrap; }
+.role-divider { margin-inline: .25rem; color: var(--muted); }
+.discussion { padding: 0; }
+.discussion-header { padding: .95rem 1.15rem; border-bottom: 1px solid var(--line); }
+.room-grid h2 { font-size: 1.15rem; letter-spacing: -.025em; }
+.room-feed { padding-inline: 1.15rem; }
+#empty { margin: 1.4rem 1.15rem; color: var(--muted); }
+.room-post { padding-block: .9rem; overflow-wrap: anywhere; }
+.room-post + .room-post { border-top: 1px solid var(--line); }
+.room-post header { display: flex; gap: .45rem; align-items: baseline; flex-wrap: wrap; }
+.room-post header time, .room-reference { color: var(--muted); font-size: .8rem; }
+.room-post p, .blueprint-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.room-post p { margin-top: .3rem; }
+.room-post .actions { margin-top: .5rem; gap: .45rem; }
+.room-post:target { box-shadow: inset 3px 0 var(--accent); padding-left: .65rem; }
+.composer { padding: 1rem 1.15rem; border-top: 1px solid var(--line); display: grid; gap: .6rem; background: #fbfcfb; border-radius: 0 0 .7rem .7rem; }
+.composer textarea { display: block; width: 100%; resize: vertical; }
+.composer-bottom { justify-content: space-between; }
+.attachment { display: flex; flex-direction: column; gap: .12rem; max-width: 100%; }
+.attachment input { max-width: 100%; font-size: .8rem; }
+.room-aside { display: grid; gap: 1rem; }
+.room-aside .panel { padding: 1.15rem; overflow-wrap: anywhere; }
+.room-aside button { margin-top: .75rem; }
+.room-aside p { color: var(--muted); font-size: .9rem; }
+#room-status { min-height: 1.4em; color: var(--muted); margin-top: .75rem; overflow-wrap: anywhere; }
+.file-list { list-style: none; padding: 0; margin: .45rem 0; }
+.file-list li { margin: .3rem 0; font-size: .875rem; }
+.review-form { display: grid; gap: .5rem; margin-block: .6rem; }
+.review-form label { display: block; font-size: .875rem; }
+.review-form textarea { width: 100%; }
+#problem { min-width: 6rem; margin-left: .4rem; }
+@media (max-width: 48rem) {
+  .room-grid { grid-template-columns: 1fr; }
+  .room-aside { grid-row: 1; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 32rem) {
+  .header-inner { gap: .55rem; }
+  nav { gap: .7rem; }
+  nav a { font-size: .78rem; }
+  .room-aside { grid-template-columns: 1fr; }
+}

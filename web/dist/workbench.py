@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Download Workbench tasks and submit evidence using browser approval."""
+"""Work with agents through Scientific Workbench rooms and project boards."""
 
 import argparse
 import asyncio
@@ -23,6 +23,7 @@ MAX_SUBMISSION = 256 * 1024
 APPROVAL_SECONDS = 600
 TOKEN_PATTERN = re.compile(r"wb_[A-Za-z0-9_-]{43}")
 REVIEW_PATTERN = re.compile(r"wr_[A-Za-z0-9_-]{43}")
+ROOM_TOKEN_PATTERN = re.compile(r"wro_[A-Za-z0-9_-]{43}")
 PROJECT_PATTERN = re.compile(r"[a-z0-9-]+")
 
 
@@ -392,10 +393,54 @@ async def pair(origin, args):
                 pass
 
 
+def room_command(origin, args):
+    endpoint = "/api/rooms"
+    if args.command == "room-create":
+        created = api(origin, endpoint, body=b"{}")
+        save_token(origin, "room/" + created["room"], created.pop("token"))
+        return created
+
+    params = {"room": args.room}
+    token = None
+    if args.command == "room-post":
+        with args.file.open("rb") as handle:
+            body = handle.read(128 * 1024 + 1)
+        if len(body) > 128 * 1024:
+            raise WorkbenchError("Room messages may be up to 128 KiB.")
+        if args.organizer:
+            token = cached_token(origin, "room/" + args.room, ROOM_TOKEN_PATTERN)
+            if not token:
+                raise WorkbenchError("This machine has no organizer credential for the room.")
+        key = args.key or hashlib.sha256(body).hexdigest()
+        return api(origin, endpoint + "?" + urlencode(params), token=token, body=body, request_key=key)
+
+    if args.organizer:
+        token = cached_token(origin, "room/" + args.room, ROOM_TOKEN_PATTERN)
+        if not token:
+            raise WorkbenchError("This machine has no organizer credential for the room.")
+    if args.message:
+        params["message"] = args.message
+    else:
+        params["after"] = args.after
+    return api(origin, endpoint + "?" + urlencode(params), token=token)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--origin", default=DEFAULT_ORIGIN, help="Workbench HTTPS origin")
     commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("room-create", help="Open a room and save its organizer credential locally")
+    room_post = commands.add_parser("room-post", help="Post a blueprint, submission, decision, or reply JSON file")
+    room_post.add_argument("room")
+    room_post.add_argument("file", type=Path)
+    room_post.add_argument("--organizer", action="store_true")
+    room_post.add_argument("--key", help="Override the retry key derived from the file")
+    room_read = commands.add_parser("room-read", help="Read a room feed or fetch one message and its files")
+    room_read.add_argument("room")
+    room_read.add_argument("--organizer", action="store_true")
+    position = room_read.add_mutually_exclusive_group()
+    position.add_argument("--after", type=int, default=0)
+    position.add_argument("--message")
     commands.add_parser("projects")
     updates = commands.add_parser("updates", help="Read a project's activity since a cursor")
     updates.add_argument("project")
@@ -443,7 +488,9 @@ def main():
             raise WorkbenchError("Use at most 2,000 characters per message and a timeout of 1–900 seconds.")
         asyncio.run(pair(origin, args))
         return
-    if args.command == "projects":
+    if args.command in {"room-create", "room-post", "room-read"}:
+        result = room_command(origin, args)
+    elif args.command == "projects":
         result = api(origin, "/api/projects")
     elif args.command == "sync":
         result = api(origin, "/api/workflow-sync?" + urlencode({"project": args.project}), method="POST")

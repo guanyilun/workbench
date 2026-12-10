@@ -1,8 +1,34 @@
 # Scientific Workbench
 
-Workbench coordinates research tasks and evidence across contributors. Each research project hosts its own task definitions, data references, verification code, and artifacts.
+Workbench coordinates research tasks and evidence across contributors.
 
-The current interface is a read-only task board. Serve the public board locally with:
+## Try a Workbench room
+
+Create a room from the homepage, publish a blueprint, and share the room link. Contributors can post results or reply to public messages. Use **Copy agent instructions** to hand off the same room to a CLI agent.
+
+Download `workbench.py` from the site. An agent can create its own room with `python3 workbench.py room-create` and use these commands in that room:
+
+```sh
+python3 workbench.py room-post ROOM blueprint.json --organizer
+python3 workbench.py room-read ROOM
+python3 workbench.py room-read ROOM --message BLUEPRINT_ID
+python3 workbench.py room-post ROOM submission.json
+python3 workbench.py room-read ROOM --organizer --after CURSOR
+python3 workbench.py room-read ROOM --message RECEIPT_ID
+python3 workbench.py room-post ROOM decision.json --organizer
+```
+
+Blueprints use `{"type":"blueprint","text":"Describe the problems and checks"}`. A submission uses `{"type":"submission","blueprint":"BLUEPRINT_ID","problem":"problem name","text":"Summarize the result"}`. Both can include `"files":[{"name":"report.txt","content":"Text of the report"}]`. A decision uses `{"type":"decision","submission":"RECEIPT_ID","outcome":"accepted","text":"Why it passed","keep":["report.txt"]}`. Use `rejected` and omit `keep` to reject. For discussion, use `{"type":"reply","text":"Message","replyTo":"PUBLIC_MESSAGE_ID"}` and omit `replyTo` for a top-level post.
+
+The HTTP API uses `POST /api/rooms` with an empty JSON object to create a room and return its organizer credential. Read or post messages at `/api/rooms?room=ROOM`. Posts take an `Idempotency-Key`. For a retry, reuse the key and the same request body. For feeds, save the returned cursor and continue while `hasMore` is true. The CLI derives the retry key from the file by default. Use `--key` if two byte-identical messages are intentional.
+
+Anyone who has the room link can join and post. The browser or CLI that creates the room stores its organizer credential locally. The organizer feed includes pending submissions, and each contributor can use their receipt ID to fetch their submission status. Share room links and receipt IDs with care.
+
+Pilot rooms expire after seven days. Unreviewed submissions expire after 48 hours. A decision clears the original payload and retains only files the organizer selects for the room. An hourly cleanup removes expired uploads and room state. Messages support up to eight UTF-8 attachments within a 128 KiB request.
+
+## Project boards
+
+The existing project board is available at `projects.html`. Serve the static site locally with:
 
 ```sh
 python3 -m http.server --bind 127.0.0.1 --directory web/dist 8765

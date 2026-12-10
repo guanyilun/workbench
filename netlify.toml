@@ -8,3 +8,6 @@
   from = "/api/projects"
   to = "/.netlify/functions/projects"
   status = 200
+
+[functions."room-cleanup"]
+  schedule = "@hourly"
